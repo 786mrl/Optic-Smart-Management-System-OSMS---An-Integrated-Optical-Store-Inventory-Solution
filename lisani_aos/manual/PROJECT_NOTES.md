@@ -86,6 +86,33 @@ optic_pos/
      sengaja pakai trik suffix string (`"<id>_fee"`, `"<id>_credit"`, dst) supaya baris turunan tetap nempel tepat
      setelah baris induknya; baris dengan `ref_id` SAMA PERSIS (bukan suffix) akan tetap berurutan sesuai urutan
      push ke array karena `usort()` PHP 8+ stabil. Ini batasan yang diterima, bukan bug — lihat §6 Report.
+  10. **Literal deklarasi XML (dipakai di Document Editor → Export as DOCX) jangan ditulis utuh dalam SATU string PHP**,
+     mis. `'<' + '?xml version="1.0"...?' + '>'`, JANGAN `'<?xml version="1.0"...?>'` — PHP memindai SELURUH isi
+     file mentah untuk tag pembuka-PHP, tanpa peduli itu di dalam `<script>` JS atau bahkan di dalam komentar `//`.
+     Kalau `short_open_tag` aktif di php.ini (TERNYATA `true` di build PHP Termux/Android, beda dari XAMPP/PC yang
+     `false` — baru ketahuan 1 Des 2026), teks itu dibaca PHP sebagai pembuka short-tag → fatal
+     `Parse error: unexpected identifier 'version'` → SELURUH sisa halaman gagal dirender dari baris itu ke bawah
+     (karena semua `*_content.php` di-include jadi satu respons PHP) — termasuk `footer.php` (listener
+     sidebar/bottom-nav/avatar), walau section yang jadi sumber errornya sendiri (Document Tools) ada di tengah
+     halaman. Gejala di browser: section sebelum titik error tetap tampil & bisa discroll/diklik normal, tapi
+     SEMUA section sesudahnya (termasuk menu navigasi & avatar) sama sekali tidak merespons. Sudah diperbaiki di
+     `document_tools_content.php` (4 titik: `documentXml`, `contentTypesXml`, `relsXml`, `docRelsXml`), 1 Des 2026.
+  11. **Metode debug kalau menu/avatar/section tertentu tiba-tiba tidak merespons** (dicatat 1 Des 2026 setelah
+     kasus gotcha #10 di atas, karena prosesnya panjang menemukannya):
+     - **Cek dulu `error_log` Apache di Termux** (paling cepat, cek ini DULUAN): `tail -n 80
+       /data/data/com.termux/files/usr/var/log/apache2/error_log` — cari baris `PHP Parse error`/`PHP Fatal error`
+       dengan nama file & nomor baris. Kalau ada, biasanya itu akar masalahnya (fatal error di satu
+       `*_content.php` menggagalkan render SISA halaman, lihat gotcha #10 untuk kenapa ini bisa terjadi bahkan
+       untuk bug yang kelihatan "lokal" di satu section saja).
+     - Kalau log bersih, **bisect manual** pakai checkpoint: sisipkan sementara `<script>alert('CHECKPOINT
+       n')</script>` di antara tiap `<?php include '..._content.php'; ?>` di `index.php` (nomori 0, 1, 2, dst
+       sesuai urutan include). Checkpoint terakhir yang MUNCUL menunjukkan file include SESUDAHNYA yang jadi
+       titik berhenti. Hapus semua checkpoint setelah ketemu.
+     - Test JS/alert paling dasar dulu (file `.php` polos isi cuma `<script>alert('test')</script>`, tanpa
+       include/session apa pun) kalau curiga masalahnya di level browser/device, bukan di kode — supaya tidak
+       salah arah ke kode padahal yang bermasalah di luar itu (cache, service worker, dll).
+     - Ingat: beda hasil antara PC (XAMPP) vs Android (Termux) untuk kode PHP YANG SAMA biasanya berarti beda
+       setting `php.ini` (`short_open_tag`, dll) atau beda versi PHP — bukan berarti kodenya salah secara inheren.
 - **Menu**: sidebar = Dashboard, Transactions, Logistic, Document Tools, Report, Investor — semua pakai ikon Tabler,
   berlaku di sidebar desktop & bottom-nav mobile. Settings & Exit di dropdown avatar. Ganti section lewat
   `[data-target]` (footer.php → `setActive()`), yang juga `dispatchEvent('aos:section-shown', {detail:{target}})`.

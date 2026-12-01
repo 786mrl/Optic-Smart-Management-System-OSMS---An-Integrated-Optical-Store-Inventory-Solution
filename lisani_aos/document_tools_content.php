@@ -688,21 +688,53 @@
 <!-- Fabric.js powers the Document Editor's layer/drag/resize canvas below
      (block selection, moved blocks, guide box, pasted signature are all
      fabric objects). Loaded once; guarded in case this file is ever
-     included twice on the same page. Same cdnjs-can-be-blocked gotcha as
-     Chart.js (PROJECT_NOTES.md §3 gotcha #8) - the Document Editor's init
-     code below wraps its use in try/catch and shows a clear message
-     instead of silently failing. -->
+     included twice on the same page.
+     30 Nov 2026: moved from cdnjs to local assets/js/ (same fix already
+     applied to Chart.js, PROJECT_NOTES.md §3 gotcha #8) - cdnjs being
+     slow/blocked on this network was confirmed to hang the ENTIRE page's
+     parsing (because the old document.write'd <script src> was
+     render-blocking), breaking the sidebar/bottom-nav/avatar menu on
+     Android even though this Document Editor section loads near the end
+     of the page. Loading is also switched from document.write to an
+     appended <script>, which does not block parsing of the rest of the
+     page - so even if these local files were ever missing, the menu/avatar
+     elsewhere on the page keep working; only the Document Editor itself
+     would show the "failed to load" message its init code already has. -->
 <!-- PDF.js renders an uploaded PDF's pages to canvas, entirely client-side -
      no server-side Imagick/pdftoppm/Ghostscript needed (rangkuman bagian 9,
      Opsi A). This is what makes multi-page PDF upload possible without
      knowing what's installed on the XAMPP/Termux server. -->
 <script>
-  if (typeof fabric === 'undefined' && !document.getElementById('fabricJsLib')) {
-    document.write('<scr' + 'ipt id="fabricJsLib" src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/5.3.0/fabric.min.js"><\/scr' + 'ipt>');
-  }
-  if (typeof pdfjsLib === 'undefined' && !document.getElementById('pdfJsLib')) {
-    document.write('<scr' + 'ipt id="pdfJsLib" src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js"><\/scr' + 'ipt>');
-  }
+  (function () {
+    function loadLocalScript(id, src, onload) {
+      if (document.getElementById(id)) return; // already requested (this file included twice)
+      var s = document.createElement('script');
+      s.id = id;
+      s.async = false; // preserve execution order relative to each other; does NOT block HTML parsing either way
+      if (onload) s.addEventListener('load', onload);
+      s.src = src;
+      // Appending via DOM (instead of document.write) does not block the
+      // parser, so the rest of the page (menu, avatar, other sections)
+      // keeps loading/running even while these are still in flight.
+      document.head.appendChild(s);
+    }
+    if (typeof fabric === 'undefined') {
+      loadLocalScript('fabricJsLib', 'assets/js/fabric.min.js');
+    }
+    if (typeof pdfjsLib === 'undefined') {
+      // Loading is now async (not document.write-blocked like before), so
+      // pdfjsLib may not exist yet by the time the later <script> block in
+      // this file runs its own "if (typeof pdfjsLib !== 'undefined')" check
+      // (around the docEditor init further down). Set workerSrc here too,
+      // right when the library actually finishes loading, so it's correct
+      // regardless of which point finishes first.
+      loadLocalScript('pdfJsLib', 'assets/js/pdf.min.js', function () {
+        if (typeof pdfjsLib !== 'undefined') {
+          pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/js/pdf.worker.min.js';
+        }
+      });
+    }
+  })();
 </script>
 
 <style>
@@ -2429,7 +2461,7 @@
   var MAX_DOC_WIDTH = 1400; // working-resolution cap per page, see PROJECT_NOTES.md note on 150-200 DPI being enough
 
   if (typeof pdfjsLib !== 'undefined') {
-    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/js/pdf.worker.min.js';
   }
 
   // One entry per page: { workingCanvas: <canvas> (pristine original bitmap,
@@ -4503,7 +4535,21 @@
     });
 
     var documentXml =
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      // NOTE (1 Des 2026): sengaja dipecah jadi '<' + '?xml...' (bukan
+      // ditulis utuh dalam satu string) - walau ini cuma string JS, file
+      // ini berekstensi .php dan PHP memindai SELURUH isi file mentah
+      // untuk tag pembuka-PHP, tanpa peduli itu di dalam <script> atau
+      // komentar JS sekalipun. Kalau short_open_tag aktif di php.ini
+      // (ternyata true di build Termux/Android, walau False di XAMPP/PC -
+      // itu sebabnya dulu PC selalu aman tapi Android selalu gagal),
+      // deklarasi XML itu kalau ditulis utuh akan dibaca PHP sebagai
+      // pembuka short-tag PHP -> "Parse error: unexpected identifier
+      // 'version'" -> seluruh file gagal di-render dari baris ini ke
+      // bawah, termasuk <script> footer.php (listener menu/avatar) yang
+      // ada jauh di bawahnya. Memecah jadi tiga potongan string terpisah
+      // membuat urutan byte tag-pembuka-PHP itu tidak pernah utuh lagi
+      // di mana pun pada file PHP ini, termasuk di komentar ini sendiri.
+      '<' + '?xml version="1.0" encoding="UTF-8" standalone="yes"?' + '>' +
       '<w:document' +
       ' xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"' +
       ' xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"' +
@@ -4514,7 +4560,7 @@
       '<w:body>' + bodyXml + '<w:sectPr/></w:body></w:document>';
 
     var contentTypesXml =
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<' + '?xml version="1.0" encoding="UTF-8" standalone="yes"?' + '>' +
       '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
       '<Default Extension="xml" ContentType="application/xml"/>' +
@@ -4523,13 +4569,13 @@
       '</Types>';
 
     var relsXml =
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<' + '?xml version="1.0" encoding="UTF-8" standalone="yes"?' + '>' +
       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
       '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
       '</Relationships>';
 
     var docRelsXml =
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<' + '?xml version="1.0" encoding="UTF-8" standalone="yes"?' + '>' +
       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
       relsEntries.map(function (r) {
         return '<Relationship Id="' + r.rId + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="' + r.target + '"/>';
