@@ -10,7 +10,7 @@ header('Content-Type: application/json');
 
 if (!isset($_SESSION['app']) || $_SESSION['app'] !== 'lisani_aos' || !isset($_SESSION['user_id'])) {
     http_response_code(401);
-    echo json_encode(['ok' => false, 'message' => 'Session tidak valid.']);
+    echo json_encode(['ok' => false, 'message' => 'Invalid session.']);
     exit;
 }
 
@@ -31,19 +31,19 @@ $secondaryUnitKg    = trim(str_replace(',', '', $_POST['secondary_unit_weight_kg
 $secondaryRatio     = trim(str_replace(',', '', $_POST['secondary_ratio_per_primary'] ?? ''));
 
 if ($logisticId <= 0) {
-    echo json_encode(['ok' => false, 'message' => 'Logistic tidak valid.']);
+    echo json_encode(['ok' => false, 'message' => 'Invalid logistic.']);
     exit;
 }
 if ($incomingDate !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $incomingDate)) {
-    echo json_encode(['ok' => false, 'message' => 'Tanggal masuk barang tidak valid.']);
+    echo json_encode(['ok' => false, 'message' => 'Invalid incoming date.']);
     exit;
 }
 if ($productName === '') {
-    echo json_encode(['ok' => false, 'message' => 'Nama produk wajib diisi.']);
+    echo json_encode(['ok' => false, 'message' => 'Product name is required.']);
     exit;
 }
 if (mb_strlen($productName) > 150) {
-    echo json_encode(['ok' => false, 'message' => 'Nama produk terlalu panjang (maks. 150 karakter).']);
+    echo json_encode(['ok' => false, 'message' => 'Product name is too long (max. 150 characters).']);
     exit;
 }
 
@@ -60,7 +60,7 @@ $secondaryRatioVal  = $toNullableDecimal($secondaryRatio);
 
 foreach ([$primaryQtyVal, $primaryUnitKgVal, $secondaryUnitKgVal, $secondaryRatioVal] as $v) {
     if ($v === false) {
-        echo json_encode(['ok' => false, 'message' => 'Ada angka yang tidak valid pada input packaging.']);
+        echo json_encode(['ok' => false, 'message' => 'One of the packaging inputs has an invalid number.']);
         exit;
     }
 }
@@ -76,7 +76,7 @@ $stmt->execute();
 $stmt->bind_result($activityId, $oldPrimaryQty, $oldRemainingQty);
 if (!$stmt->fetch()) {
     $stmt->close();
-    echo json_encode(['ok' => false, 'message' => 'Logistic tidak ditemukan.']);
+    echo json_encode(['ok' => false, 'message' => 'Logistic not found.']);
     exit;
 }
 $stmt->close();
@@ -89,7 +89,7 @@ $dupStmt->execute();
 $dupStmt->store_result();
 if ($dupStmt->num_rows > 0) {
     $dupStmt->close();
-    echo json_encode(['ok' => false, 'message' => 'Produk "' . $productName . '" sudah ada di activity code ini.']);
+    echo json_encode(['ok' => false, 'message' => 'Product "' . $productName . '" already exists in this activity code.']);
     exit;
 }
 $dupStmt->close();
@@ -107,7 +107,7 @@ if ($primaryQtyVal === null) {
     if ($remainingPrimaryQtyVal < 0) {
         echo json_encode([
             'ok' => false,
-            'message' => 'Primary Qty baru (' . $primaryQtyVal . ') lebih kecil dari yang sudah keluar (' . $used . '). Tidak bisa disimpan.',
+            'message' => 'New Primary Qty (' . $primaryQtyVal . ') is less than the amount already released (' . $used . '). Cannot be saved.',
         ]);
         exit;
     }
@@ -133,7 +133,7 @@ $stmt->bind_param(
 );
 
 if (!$stmt->execute()) {
-    echo json_encode(['ok' => false, 'message' => 'Gagal menyimpan perubahan. Coba lagi.']);
+    echo json_encode(['ok' => false, 'message' => 'Failed to save changes. Please try again.']);
     exit;
 }
 

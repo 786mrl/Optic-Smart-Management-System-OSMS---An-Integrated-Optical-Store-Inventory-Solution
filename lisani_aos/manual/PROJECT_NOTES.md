@@ -664,6 +664,94 @@ tetap `fmtIDR`; CSV tetap angka mentah + kolom Type). Belum ada: edit kategori t
 
 ## 8. Pekerjaan terbuka
 
+- **Logistic List — redesain fly window + grouped cards** (1 Des 2026, user request, BELUM DITES — beberapa putaran
+  revisi desain sudah masuk, belum ada konfirmasi hasil tes dari user): tab Logistic List (`logistic_content.php`)
+  sekarang tiap baris adalah "push card" datar (tap = buka `logDetailOverlay`), BUKAN lagi accordion collapse/expand
+  inline. Fly window berisi 3 card **collapsible** (`.log-detail-collapsible`, default collapsed tiap kali fly window
+  dibuka, **exclusive** — buka satu card otomatis menutup card lain, mirip accordion):
+  1. **Activity Details**: Activity Code, Department, Incoming Date + tombol **"Edit Incoming Date"** di dalam card.
+  2. **Logistic**: Primary Packaging, Remaining Primary Qty (masih klik → buka ledger lama + gauge bar animasi
+     `.log-gauge`, warna ok/low/critical dari rasio remaining/primary), Defective Stock (masih klik → buka history
+     lama), Booking kalau ada, Secondary Packaging, lalu **Actual Remaining Qty on Storage** diboldkan besar sebagai
+     angka utama (`.log-detail-highlight`) + tombol **"Edit Packaging Quantity"** di dalam card.
+  3. **Documents**: list asli per dokumen dikelompokkan Shipper/Custom/Consignee via
+     `ajax/list_logistic_documents.php` (bukan cuma hitungan seperti sebelumnya) + tombol **"Add Document"** di
+     dalam card.
+  Tombol "Edit Incoming Date" dan "Edit Packaging Quantity" dua-duanya memanggil form Edit Logistic yang SAMA
+  (`openLogisticReverify('edit', row)` → field Incoming Date + Primary/Secondary tetap satu form, disimpan sekaligus
+  oleh `update_logistic.php` yang tidak diubah) — dipisah cuma sebagai dua titik akses sesuai card-nya, bukan dipecah
+  di backend. Tombol Add Document/Edit/Delete dipindah dari posisi lama (accordion body) ke dalam card/footer fly
+  window, semua pakai warna `btn-primary` (Add/Edit) atau `btn-danger` (Delete) supaya jelas kelihatan sebagai
+  tombol — cuma Close yang tetap `btn-secondary`. Fly window otomatis tertutup setelah Edit/Delete sukses.
+  **Stacking order fix**: semua `.modal-overlay` di file ini tidak punya `z-index` sendiri, jadi urutannya murni
+  dari urutan elemen di HTML (yang terakhir ditulis tampil paling atas) — `logDetailOverlay` sempat ditulis PALING
+  AKHIR sehingga menutupi Reverify/Edit/Delete/Add Document saat dibuka bertumpuk. Diperbaiki dengan memindahkan
+  markup `logDetailOverlay` ke **paling awal** di antara overlay-overlay terkait Logistic (sebelum
+  `logReverifyOverlay`), BUKAN dengan menambah z-index baru — kalau nanti ada overlay baru yang harus tampil DI ATAS
+  fly window lain, taruh markup-nya lebih akhir di HTML, bukan di awal. CSS/JS baru murni di `logistic_content.php`,
+  tidak menyentuh tab Movements/Create maupun file lain.
+
+- **Fix: Edit Logistic selalu gagal "Product name is required"** (8 Des 2026, SUDAH DITES user, bug ditemukan +
+  diperbaiki dalam sesi ini): tombol "Edit Incoming Date"/"Edit Packaging Quantity" (lihat poin redesain di atas)
+  memanggil `update_logistic.php`, yang memvalidasi `product_name` wajib + unik per `activity_id` (DISENGAJA — satu
+  activity code bisa punya >1 produk). Tapi form Edit Logistic tidak punya input Product Name sama sekali, dan
+  payload JS-nya (`btnLogEditSave` di `logistic_content.php`) tidak pernah mengirim `product_name` → selalu kebaca
+  kosong di server, padahal produknya sudah ada. Diperbaiki dengan mengirim ulang nama produk yang sudah ada:
+  `product_name: pendingLogisticRow.activity_name` ditambahkan ke payload (row dari `list_logistics.php` memakai
+  key **`activity_name` untuk isi `product_name`** per baris — penamaan field menyesatkan, bukan nama activity
+  code, catat supaya tidak salah tebak lagi di masa depan). Nama produk tidak ikut diedit user, cuma di-pass-through
+  apa adanya.
+  Sekaligus (user minta): semua pesan error di `update_logistic.php` (server) dan di blok
+  Reverify/Edit/Delete Logistic `logistic_content.php` (client fallback) diterjemahkan ke Inggris, sesuai konvensi
+  §3 "UI = Inggris" yang sebelumnya belum konsisten di bagian ini.
+
+- **Fix: Edit Logistic — Primary/Secondary Packaging unit balik ke yang salah setelah save** (8 Des 2026,
+  SUDAH DITES user, confirmed fixed): save sebenarnya SUDAH BENAR dari awal (DB tersimpan sesuai pilihan user).
+  Bug-nya di cara form Edit **memilih ulang** opsi dropdown saat dibuka: `manage_packaging_units.php` bisa
+  mengembalikan 2+ unit dengan `label` SAMA tapi `weight_kg` BEDA (makanya teks dropdown sengaja ditulis
+  "LABEL @ WEIGHT kg" supaya user bisa bedakan secara visual) — tapi `selectUnitByLabel()` di `logistic_content.php`
+  hanya cocokkan `label` saja, jadi kalau ada duplikat label dia selalu jatuh ke opsi terakhir yang labelnya cocok
+  di daftar, bukan unit yang sebenarnya tersimpan di baris itu. Diperbaiki dua sisi:
+  1. `list_logistics.php` sekarang juga mengirim `primary_unit_weight_kg`, `secondary_unit_weight_kg`,
+     `secondary_ratio_per_primary` di tiap row (sebelumnya TIDAK dikirim sama sekali ke frontend — hanya label).
+  2. `selectUnitByLabel(select, label, weightKg, ratio)` di `logistic_content.php` sekarang cocokkan `label + weight`
+     (+ `ratio` untuk secondary) dulu sebagai exact match, baru fallback ke cocok-label-saja kalau tidak ada yang
+     presisi. Dipanggil dari `openEditLogistic()` dengan `row.primary_unit_weight_kg` /
+     `row.secondary_unit_weight_kg` + `row.secondary_ratio_per_primary` yang baru.
+
+- **Fix: Edit Logistic — Product Name tidak kelihatan** (8 Des 2026, SUDAH DITES user, confirmed fixed): nama
+  produk sebenarnya SELALU ada (field `row.activity_name` — **catatan penamaan menyesatkan**: di `list_logistics.php`
+  key `activity_name` per row sebenarnya isinya `product_name`, BUKAN nama activity code aslinya, lihat juga poin
+  "Fix: Edit Logistic selalu gagal..." di atas), tapi sebelumnya cuma digabung diam-diam ke dalam teks field
+  "Activity Code" (`row.activity_code + ' — ' + row.activity_name`), jadi user tidak melihatnya sebagai field
+  Product Name tersendiri — gampang terlewat kalau ada >1 produk per activity code. Diperbaiki dengan memisah jadi
+  dua field disabled terpisah di form Edit Logistic: "Activity Code" (sekarang murni `row.activity_code`) dan
+  "Product Name" baru (`#logEditProductName`, isi `row.activity_name`). Payload save (`product_name:
+  pendingLogisticRow.activity_name`, lihat poin sebelumnya) tidak berubah — ini murni perbaikan tampilan.
+
+- **Logistic List — Documents card, aksi per-dokumen + kirim WA** (8 Des 2026, BELUM DITES): fly window detail
+  (`logDetailOverlay`) tab Logistic List, card Documents. Open/Update/Delete TIDAK tampil inline di row — klik nama
+  dokumen (row) membuka **fly window baru `logDocDetailOverlay`** ("Document Detail") berisi info dokumen (nama,
+  type, tanggal) + 3 tombol itu di footer-nya; klik row ini tetap jalan walau mode Select (checkbox) sedang aktif,
+  keduanya independen. **Open** (new tab, session biasa, tanpa reverify — `ajax/download_logistic_document.php?id=`),
+  **Update** (ganti file, DB row/metadata TETAP, hanya `file_path` berubah; file lama dipindah ke
+  `storage/recycle/logistic_documents/` dulu baru file baru ditulis — reverify-gated pola (b), action baru
+  `'updateDoc'` di `openLogisticReverify()`, lanjut ke modal `logUpdateDocOverlay` yang sudah ada), **Delete**
+  (hard-delete row + pindah file ke recycle + bersihkan folder `import_documents/{type}/` kosong, stop di folder
+  activity sendiri — reverify-gated pola (b), action `'deleteDoc'`, endpoint `ajax/delete_logistic_document.php`,
+  pola sama persis `delete_archived_document.php`). Tombol **Select** toggle mode checkbox per dokumen → **Send via WhatsApp**: hanya
+  download (1 file langsung, >1 file di-zip via `ZipArchive` — `ajax/bulk_download_logistic_documents.php?ids=`),
+  TIDAK ada integrasi WA otomatis, user attach manual sendiri (keputusan user). **Opsi "gabung jadi 1 PDF" (karena
+  file campuran PDF/Word/gambar) SENGAJA DI-SKIP** — butuh LibreOffice (`docx`→PDF) + library merge PDF, belum
+  dikonfirmasi tersedia di server produksi; begitu juga `ZipArchive` sendiri belum dipastikan aktif
+  (`bulk_download_logistic_documents.php` kasih pesan error jelas kalau class tidak ada, bukan fatal error polos).
+  File baru: `ajax/delete_logistic_document.php`, `ajax/update_logistic_document.php`,
+  `ajax/download_logistic_document.php`, `ajax/bulk_download_logistic_documents.php`. Struktur
+  `logistic_documents` sudah dikonfirmasi via `DESCRIBE` (8 Des 2026) cocok dengan asumsi di atas: `id, activity_id,
+  document_type enum('shipper','custom','consignee'), document_name varchar(150), document_date date NULL,
+  file_path varchar(255), uploaded_by int NULL, uploaded_at datetime` — tidak ada kolom lain, tidak ada perubahan
+  kode yang diperlukan. Masih BELUM DITES jalan (upload/list sudah jalan sebelumnya, fitur baru di atas belum).
+
 Belum dibangun (disengaja, bukan bug):
 - Fitur pembayaran bersama (disebut user saat desain Create New Logistic). Baru placeholder di form.
 - Filter/pagination Movements; retention `storage/recycle/`; `customers.profit`; edit/hapus alias & order; aturan stok minus;

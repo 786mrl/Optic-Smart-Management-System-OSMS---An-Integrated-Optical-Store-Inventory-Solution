@@ -345,6 +345,131 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
       .defective-history-line { flex-direction: column; }
       .defective-history-meta { text-align: left; }
     }
+
+    /* ---- Logistic List (tab 1) redesign, 1 Dec 2026 ----
+       Rows are now tappable summary cards (no inline expand) that open
+       logDetailOverlay — a fly window grouped into Activity Details /
+       Logistic / Documents. See PROJECT_NOTES.md. */
+    .log-push-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: var(--space-3) var(--space-4);
+      border-radius: var(--radius-md, 10px);
+      background: var(--bg-surface);
+      box-shadow: 3px 3px 6px var(--shadow-dark), -2px -2px 5px var(--shadow-light);
+      margin-bottom: var(--space-3);
+      cursor: pointer;
+      transition: box-shadow 0.15s ease;
+    }
+    .log-push-card:last-child { margin-bottom: 0; }
+    .log-push-card:hover { box-shadow: 4px 4px 8px var(--shadow-dark), -3px -3px 6px var(--shadow-light); }
+    .log-push-card-main { min-width: 0; }
+    .log-push-card-title { display: block; font-weight: 600; color: var(--text-primary); }
+    .log-push-card-sub { display: block; font-size: var(--text-xs); color: var(--text-muted); margin-top: 2px; }
+    .log-push-card-chevron { flex-shrink: 0; color: var(--text-muted); }
+
+    /* Fly window groups */
+    .log-detail-group {
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: var(--radius-md, 10px);
+      padding: var(--space-3);
+      margin-bottom: var(--space-3);
+    }
+    .log-detail-group:last-child { margin-bottom: 0; }
+    .log-detail-group-title {
+      font-size: var(--text-xs);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+    }
+    /* Collapsible header/body — each of the 3 groups toggles
+       independently (not exclusive), default collapsed every time the
+       fly window opens (see openLogisticDetail(), which resets .open). */
+    .log-detail-collapsible .log-detail-group-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .log-detail-collapsible .log-detail-group-chevron {
+      flex-shrink: 0;
+      color: var(--text-muted);
+      transition: transform 0.15s ease;
+    }
+    .log-detail-collapsible.open .log-detail-group-chevron { transform: rotate(90deg); }
+    .log-detail-collapsible > .log-detail-group-body { display: none; margin-top: var(--space-2); }
+    .log-detail-collapsible.open > .log-detail-group-body { display: block; }
+
+    /* In-card action buttons (Edit Incoming Date / Edit Packaging Quantity /
+       Add Document) — colored (btn-primary) so they read as actionable,
+       distinct from the plain info rows above them. */
+    .log-detail-action-btn {
+      width: 100%;
+      justify-content: center;
+      margin-top: var(--space-3);
+    }
+
+    /* Remaining Primary Qty — animated fill gauge under the (still
+       clickable, opens the same ledger fly window as before) row. Width
+       is set inline per-row and transitions so it animates in on open.
+       Color step by remaining/primary ratio: >=50% ok, 20-49% low,
+       <20% critical. */
+    .log-gauge {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--bg-recessed);
+      box-shadow: inset 2px 2px 4px var(--shadow-dark), inset -1px -1px 3px var(--shadow-light);
+      overflow: hidden;
+      margin: var(--space-1) 0 var(--space-3) 0;
+    }
+    .log-gauge-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--accent, #6b8afd);
+      transition: width 0.6s ease;
+    }
+    .log-gauge-fill.log-gauge-low { background: var(--warning, #e0a856); }
+    .log-gauge-fill.log-gauge-critical { background: var(--danger, #e5697b); }
+
+    /* Actual Remaining Qty on Storage — the headline figure of the
+       Logistic group (per user request, this is the main number). */
+    .log-detail-highlight {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: var(--space-2);
+      padding: var(--space-3) 0 var(--space-2) 0;
+      margin-top: var(--space-1);
+      border-top: 1px dashed rgba(255,255,255,0.1);
+    }
+    .log-detail-highlight-label { font-size: var(--text-sm); color: var(--text-secondary); font-weight: 600; }
+    .log-detail-highlight-value { font-size: var(--text-xl, 1.25rem); font-weight: 800; color: var(--text-primary); }
+
+    .log-detail-doc-group { margin-bottom: var(--space-2); }
+    .log-detail-doc-group:last-child { margin-bottom: 0; }
+    .log-detail-doc-group-label { font-size: var(--text-xs); color: var(--text-muted); margin-bottom: var(--space-1); }
+    .log-detail-doc-row {
+      display: flex;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+      margin-bottom: var(--space-1);
+      font-size: var(--text-sm);
+    }
+    .log-detail-doc-row:last-child { margin-bottom: 0; }
+    .log-detail-doc-empty { font-size: var(--text-xs); color: var(--text-muted); }
+
+    @media (max-width: 640px) {
+      .log-detail-highlight { flex-direction: column; align-items: flex-start; gap: 2px; }
+    }
   </style>
 
   <div class="tab-group" id="logTabGroup">
@@ -568,6 +693,124 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
      used elsewhere in the app (Settings > Company Documents & Bank
      Accounts) — one password prompt, then a short window (120s server-side)
      where update_logistic.php / delete_logistic.php don't ask again. -->
+<!-- Logistic List detail fly window: opened by tapping a push card in Tab
+     1. Three grouped cards — Activity Details / Logistic / Documents —
+     replacing the old inline collapse/expand accordion body. "Remaining
+     Primary Qty" and "Defective Stock" stay clickable inside here and open
+     the same ledger/history fly windows as before (logNormalLedgerOverlay /
+     logDefectiveHistoryOverlay, stacked on top). Add Document/Edit/Delete
+     reuse the existing openAddDocument()/openLogisticReverify() flows. -->
+<div class="modal-overlay" id="logDetailOverlay" style="display:none;">
+  <div class="modal">
+    <div class="modal-header"><div class="modal-title" id="logDetailTitle">Logistic Detail</div></div>
+    <div class="modal-body">
+      <div class="log-detail-group log-detail-collapsible">
+        <div class="log-detail-group-header">
+          <span class="log-detail-group-title">Activity Details</span>
+          <i class="ti ti-chevron-right log-detail-group-chevron"></i>
+        </div>
+        <div class="log-detail-group-body">
+          <div id="logDetailActivityRows"></div>
+          <button type="button" class="btn btn-primary log-detail-action-btn" id="btnLogDetailEditDate">Edit Incoming Date</button>
+        </div>
+      </div>
+      <div class="log-detail-group log-detail-collapsible">
+        <div class="log-detail-group-header">
+          <span class="log-detail-group-title">Logistic</span>
+          <i class="ti ti-chevron-right log-detail-group-chevron"></i>
+        </div>
+        <div class="log-detail-group-body">
+          <div id="logDetailLogisticRows"></div>
+          <button type="button" class="btn btn-primary log-detail-action-btn" id="btnLogDetailEditQty">Edit Packaging Quantity</button>
+        </div>
+      </div>
+      <div class="log-detail-group log-detail-collapsible">
+        <div class="log-detail-group-header">
+          <span class="log-detail-group-title">Documents</span>
+          <i class="ti ti-chevron-right log-detail-group-chevron"></i>
+        </div>
+        <div class="log-detail-group-body">
+          <!-- Select mode toggle + bulk WhatsApp-send action. Selecting
+               documents only ticks checkboxes and enables this button — the
+               actual "send" is just a download (zip if >1 file): the user
+               opens WhatsApp themselves and attaches the downloaded file(s)
+               manually, see PROJECT_NOTES.md. -->
+          <div class="log-detail-doc-toolbar" style="display:flex; justify-content:flex-end; gap:var(--space-2); margin-bottom:var(--space-2);">
+            <button type="button" class="btn btn-secondary" id="btnLogDocSelectToggle" style="font-size:.85em;">Select</button>
+            <button type="button" class="btn btn-primary" id="btnLogDocSendWa" style="font-size:.85em; display:none;">Send via WhatsApp</button>
+          </div>
+          <div id="logDetailDocuments">
+            <div class="log-detail-doc-empty" id="logDetailDocumentsEmpty">Loading…</div>
+          </div>
+          <button type="button" class="btn btn-primary log-detail-action-btn" id="btnLogDetailAddDoc">Add Document</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer" style="flex-wrap:wrap;">
+      <button type="button" class="btn btn-danger" id="btnLogDetailDelete">Delete</button>
+      <button type="button" class="btn btn-secondary" id="btnLogDetailClose">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Update Document (replace file): opens only after logReverifyOverlay
+     succeeds (action 'updateDoc'), same password gate as deleting a
+     document — this swaps the stored file for a new upload while keeping
+     the existing row's document_name/type/date untouched. See
+     ajax/update_logistic_document.php. -->
+
+<!-- Document Detail fly window — opened by clicking a document's name/row
+     in the Documents card (not by the Select checkbox, which only toggles
+     selection and is independent of this). Shows the doc's info and the
+     Open/Update/Delete actions, which used to sit inline on the row
+     itself. -->
+<div class="modal-overlay" id="logDocDetailOverlay" style="display:none;">
+  <div class="modal">
+    <div class="modal-header"><div class="modal-title">Document</div></div>
+    <div class="modal-body">
+      <div class="form-group">
+        <div class="label">Name</div>
+        <input type="text" class="input" id="logDocDetailName" disabled>
+      </div>
+      <div class="form-group">
+        <div class="label">Type</div>
+        <input type="text" class="input" id="logDocDetailType" disabled>
+      </div>
+      <div class="form-group">
+        <div class="label">Date</div>
+        <input type="text" class="input" id="logDocDetailDate" disabled>
+      </div>
+    </div>
+    <div class="modal-footer" style="flex-wrap:wrap;">
+      <button type="button" class="btn btn-danger" id="btnLogDocDetailDelete">Delete</button>
+      <button type="button" class="btn btn-secondary" id="btnLogDocDetailUpdate">Update</button>
+      <button type="button" class="btn btn-secondary" id="btnLogDocDetailOpen">Open</button>
+      <button type="button" class="btn btn-secondary" id="btnLogDocDetailClose">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="logUpdateDocOverlay" style="display:none;">
+  <div class="modal">
+    <div class="modal-header"><div class="modal-title">Update Document</div></div>
+    <div class="modal-body">
+      <div class="form-group">
+        <div class="label">Document</div>
+        <input type="text" class="input" id="logUpdateDocLabel" disabled>
+      </div>
+      <div class="form-group">
+        <div class="label">New File</div>
+        <input type="file" class="input" id="logUpdateDocFile">
+      </div>
+      <div class="empty-sub" id="logUpdateDocMsg" style="display:none;"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" id="btnLogUpdateDocCancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="btnLogUpdateDocSave">Replace File</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="logReverifyOverlay" style="display:none;">
   <div class="modal">
     <div class="modal-header"><div class="modal-title">Confirm Password</div></div>
@@ -599,6 +842,10 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
       <div class="form-group">
         <div class="label">Activity Code</div>
         <input type="text" class="input" id="logEditActivityLabel" disabled>
+      </div>
+      <div class="form-group">
+        <div class="label">Product Name</div>
+        <input type="text" class="input" id="logEditProductName" disabled>
       </div>
       <div class="form-group">
         <div class="label">Incoming Date</div>
@@ -760,6 +1007,7 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     </div>
   </div>
 </div>
+
 
 </div>
 
@@ -1178,109 +1426,294 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
   }
 
+  // Each row is now a flat "push" card — tap anywhere to open
+  // logDetailOverlay (see openLogisticDetail() below) instead of expanding
+  // inline. Keeps just enough on the card itself (name, code, department)
+  // to tell rows apart at a glance.
   function renderLogisticList(list) {
     logPreviewList.innerHTML = '';
     logPreviewEmpty.innerHTML = logPreviewEmptyDefaultHtml; // restore default text in case a previous load failed and overwrote it
     logPreviewEmpty.style.display = list.length ? 'none' : 'block';
 
     list.forEach(function (l) {
-      var item = document.createElement('div');
-      item.className = 'accordion-item';
+      var card = document.createElement('div');
+      card.className = 'log-push-card';
+      card.setAttribute('tabindex', '0');
 
-      var header = document.createElement('div');
-      header.className = 'accordion-header';
-
+      var main = document.createElement('div');
+      main.className = 'log-push-card-main';
       var title = document.createElement('span');
-      title.className = 'accordion-title';
+      title.className = 'log-push-card-title';
       title.textContent = l.activity_name;
+      var sub = document.createElement('span');
+      sub.className = 'log-push-card-sub';
+      sub.textContent = l.activity_code + ' \u00b7 ' + l.department;
+      main.appendChild(title);
+      main.appendChild(sub);
 
       var chevron = document.createElement('i');
-      chevron.className = 'ti ti-chevron-down accordion-chevron';
+      chevron.className = 'ti ti-chevron-right log-push-card-chevron';
 
-      header.appendChild(title);
-      header.appendChild(chevron);
-      header.addEventListener('click', function () { toggleAccordionItem(item); });
-
-      var body = document.createElement('div');
-      body.className = 'accordion-body';
-      var bodyInner = document.createElement('div');
-      bodyInner.className = 'accordion-body-inner';
-
-      bodyInner.appendChild(accordionRow('Activity Code', l.activity_code));
-      bodyInner.appendChild(accordionRow('Department', l.department));
-      bodyInner.appendChild(accordionRow('Incoming Date', l.incoming_date || 'Not set yet'));
-      bodyInner.appendChild(accordionRow('Primary Packaging', fmtNum(l.primary_qty) + ' ' + (l.primary_unit_label || '') + '  (' + fmtNum(l.primary_total_weight_kg) + ' KG)'));
-      bodyInner.appendChild(accordionRowClickable('Remaining Primary Qty', fmtNum(l.remaining_primary_qty) + ' / ' + fmtNum(l.primary_qty), function () { openNormalLedger(l); }));
-      bodyInner.appendChild(accordionRowClickable('Defective Stock', fmtNum(l.defective_qty), function () { openDefectiveHistory(l); }));
-      // "Actual Remaining Qty on Storage" = physically still in the
-      // warehouse right now: free stock (RPQ + defective, i.e.
-      // total_all_stock) PLUS whatever is reserved by an active booking but
-      // not yet released — that qty hasn't left the building yet, it's just
-      // earmarked. Differs from total_all_stock (which only counts
-      // unreserved stock) on purpose: once something is booked but not
-      // released, it's still sitting on the shelf. See list_logistics.php.
-      bodyInner.appendChild(accordionRow('Actual Remaining Qty on Storage', fmtNum(l.actual_remaining_qty_on_storage) + ' ' + (l.primary_unit_label || '')));
-      // Only shown for a product that currently has at least one active
-      // booking (l.booking is null otherwise — see list_logistics.php).
-      // total_booked = still-reserved qty, gross. taken = NET qty actually
-      // still out with a customer right now (released minus any returns
-      // against those releases). remaining = qty still reserved but not
-      // yet released (gross — a return does not free a release slot), and
-      // this exact number is already folded into Actual Remaining Qty on
-      // Storage above. taken + remaining therefore do NOT have to add up to
-      // total_booked once a return has happened; that's expected.
-      if (l.booking) {
-        bodyInner.appendChild(accordionRow('Booking',
-          'Total ' + fmtNum(l.booking.total_booked) + ' \u00b7 Taken ' + fmtNum(l.booking.taken)
-          + ' \u00b7 Remaining ' + fmtNum(l.booking.remaining) + ' ' + (l.primary_unit_label || '')));
-      }
-      bodyInner.appendChild(accordionRow('Secondary Packaging', fmtNum(l.secondary_qty) + ' ' + (l.secondary_unit_label || '') + '  (' + fmtNum(l.secondary_total_weight_kg) + ' KG)'));
-      bodyInner.appendChild(accordionRow('Documents', 'Shipper: ' + l.documents.shipper + ' · Custom: ' + l.documents.custom + ' · Consignee: ' + l.documents.consignee));
-
-      var actionsRow = document.createElement('div');
-      actionsRow.style.cssText = 'display:flex; gap:var(--space-2); margin-top:var(--space-3);';
-
-      var addDocBtn = document.createElement('button');
-      addDocBtn.type = 'button';
-      addDocBtn.className = 'btn btn-secondary';
-      addDocBtn.textContent = 'Add Document';
-      addDocBtn.style.cssText = 'flex:1; padding:var(--space-2) var(--space-3); font-size:var(--text-sm); justify-content:center;';
-      addDocBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        openAddDocument(l);
+      card.appendChild(main);
+      card.appendChild(chevron);
+      card.addEventListener('click', function () { openLogisticDetail(l); });
+      card.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLogisticDetail(l); }
       });
 
-      var editBtn = document.createElement('button');
-      editBtn.type = 'button';
-      editBtn.className = 'btn btn-secondary';
-      editBtn.textContent = 'Edit';
-      editBtn.style.cssText = 'flex:1; padding:var(--space-2) var(--space-3); font-size:var(--text-sm); justify-content:center;';
-      editBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        openLogisticReverify('edit', l);
-      });
-
-      var deleteBtn = document.createElement('button');
-      deleteBtn.type = 'button';
-      deleteBtn.className = 'btn btn-danger';
-      deleteBtn.textContent = 'Delete';
-      deleteBtn.style.cssText = 'flex:1; padding:var(--space-2) var(--space-3); font-size:var(--text-sm); justify-content:center;';
-      deleteBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        openLogisticReverify('delete', l);
-      });
-
-      actionsRow.appendChild(addDocBtn);
-      actionsRow.appendChild(editBtn);
-      actionsRow.appendChild(deleteBtn);
-      bodyInner.appendChild(actionsRow);
-
-      body.appendChild(bodyInner);
-      item.appendChild(header);
-      item.appendChild(body);
-      logPreviewList.appendChild(item);
+      logPreviewList.appendChild(card);
     });
   }
+
+  // ---------- Logistic List detail fly window (logDetailOverlay) ----------
+  var logDetailOverlay        = document.getElementById('logDetailOverlay');
+  var logDetailTitle          = document.getElementById('logDetailTitle');
+  var logDetailActivityRows   = document.getElementById('logDetailActivityRows');
+  var logDetailLogisticRows   = document.getElementById('logDetailLogisticRows');
+  var logDetailDocuments      = document.getElementById('logDetailDocuments');
+  var currentDetailRow        = null; // the row object from list_logistics.php currently open in this fly window
+
+  // Each group (Activity Details / Logistic / Documents) toggles on its
+  // own header click — independent, not exclusive (opening one does not
+  // close the others). Bound once; openLogisticDetail() resets all three
+  // back to collapsed every time the fly window is (re)opened.
+  var logDetailGroups = logDetailOverlay.querySelectorAll('.log-detail-collapsible');
+  logDetailGroups.forEach(function (group) {
+    var header = group.querySelector('.log-detail-group-header');
+    header.addEventListener('click', function () {
+      var wasOpen = group.classList.contains('open');
+      logDetailGroups.forEach(function (g) { g.classList.remove('open'); });
+      if (!wasOpen) group.classList.add('open');
+    });
+  });
+
+  // Animated fill gauge for Remaining Primary Qty — ratio = remaining /
+  // primary_qty. Width is set via requestAnimationFrame (after the element
+  // is in the DOM) so the CSS transition actually animates in rather than
+  // snapping straight to its final width.
+  function buildRemainingGauge(remaining, primary) {
+    var wrap = document.createElement('div');
+    var primaryNum = Number(primary);
+    var pOk = !isNaN(primaryNum) && primaryNum > 0;
+    var ratio = pOk ? Math.max(0, Math.min(1, (Number(remaining) || 0) / primaryNum)) : 0;
+
+    var gauge = document.createElement('div');
+    gauge.className = 'log-gauge';
+    var fill = document.createElement('div');
+    fill.className = 'log-gauge-fill';
+    if (pOk) {
+      if (ratio < 0.2) fill.classList.add('log-gauge-critical');
+      else if (ratio < 0.5) fill.classList.add('log-gauge-low');
+    }
+    gauge.appendChild(fill);
+    wrap.appendChild(gauge);
+    requestAnimationFrame(function () { fill.style.width = (pOk ? ratio * 100 : 0) + '%'; });
+    return wrap;
+  }
+
+  // ---------- Documents card: selection state + per-row actions ----------
+  // Keyed by document id so selection survives a re-render (e.g. after an
+  // Update) as long as the id itself still exists in the new list.
+  var logDocSelectMode  = false;
+  var logDocSelectedIds = {};
+  var logDocCurrentList = []; // last docs array rendered, for lookups by id
+
+  var btnLogDocSelectToggle = document.getElementById('btnLogDocSelectToggle');
+  var btnLogDocSendWa       = document.getElementById('btnLogDocSendWa');
+
+  function logDocFindById(id) {
+    for (var i = 0; i < logDocCurrentList.length; i++) {
+      if (String(logDocCurrentList[i].id) === String(id)) return logDocCurrentList[i];
+    }
+    return null;
+  }
+
+  function logDocUpdateSendWaButton() {
+    var count = Object.keys(logDocSelectedIds).filter(function (k) { return logDocSelectedIds[k]; }).length;
+    btnLogDocSendWa.style.display = (logDocSelectMode && count > 0) ? '' : 'none';
+    btnLogDocSendWa.textContent = count > 1 ? ('Send via WhatsApp (' + count + ', as zip)') : 'Send via WhatsApp';
+  }
+
+  btnLogDocSelectToggle.addEventListener('click', function () {
+    logDocSelectMode = !logDocSelectMode;
+    if (!logDocSelectMode) logDocSelectedIds = {};
+    btnLogDocSelectToggle.textContent = logDocSelectMode ? 'Cancel Select' : 'Select';
+    renderLogDetailDocuments(logDocCurrentList);
+    logDocUpdateSendWaButton();
+  });
+
+  btnLogDocSendWa.addEventListener('click', function () {
+    var ids = Object.keys(logDocSelectedIds).filter(function (k) { return logDocSelectedIds[k]; });
+    if (!ids.length) return;
+    // Plain download — browser saves the file (or zip, if >1 selected) to
+    // the device; user opens WhatsApp themselves and attaches it manually.
+    // See ajax/bulk_download_logistic_documents.php.
+    window.location.href = 'ajax/bulk_download_logistic_documents.php?ids=' + encodeURIComponent(ids.join(','));
+  });
+
+  function renderLogDetailDocuments(docs) {
+    logDocCurrentList = docs || [];
+    logDetailDocuments.innerHTML = '';
+    if (!docs.length) {
+      var empty = document.createElement('div');
+      empty.className = 'log-detail-doc-empty';
+      empty.id = 'logDetailDocumentsEmpty';
+      empty.textContent = 'No documents uploaded yet.';
+      logDetailDocuments.appendChild(empty);
+      logDocUpdateSendWaButton();
+      return;
+    }
+    var byType = { shipper: [], custom: [], consignee: [] };
+    docs.forEach(function (d) { (byType[d.document_type] || (byType[d.document_type] = [])).push(d); });
+    var typeLabels = { shipper: 'Shipper', custom: 'Custom', consignee: 'Consignee' };
+    Object.keys(typeLabels).forEach(function (type) {
+      var items = byType[type] || [];
+      if (!items.length) return;
+      var group = document.createElement('div');
+      group.className = 'log-detail-doc-group';
+      var label = document.createElement('div');
+      label.className = 'log-detail-doc-group-label';
+      label.textContent = typeLabels[type] + ' (' + items.length + ')';
+      group.appendChild(label);
+      items.forEach(function (d) {
+        var row = document.createElement('div');
+        row.className = 'log-detail-doc-row';
+        row.style.display = 'flex';
+        row.style.alignItems = 'center';
+        row.style.gap = 'var(--space-2)';
+        row.style.flexWrap = 'wrap';
+
+        if (logDocSelectMode) {
+          var cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = !!logDocSelectedIds[d.id];
+          cb.addEventListener('change', function () {
+            if (cb.checked) logDocSelectedIds[d.id] = true;
+            else delete logDocSelectedIds[d.id];
+            logDocUpdateSendWaButton();
+          });
+          row.appendChild(cb);
+        }
+
+        var main = document.createElement('span');
+        main.style.flex = '1';
+        main.style.minWidth = '120px';
+        main.style.cursor = 'pointer';
+        var name = document.createElement('span');
+        name.textContent = d.document_name;
+        var date = document.createElement('span');
+        date.style.color = 'var(--text-muted)';
+        date.style.marginLeft = 'var(--space-2)';
+        date.textContent = d.document_date || '';
+        main.appendChild(name);
+        main.appendChild(date);
+        // Clicking the row's name/date opens the Document Detail fly
+        // window (Open/Update/Delete live there now, not inline on the
+        // row). This works the same whether or not Select mode is active
+        // — the checkbox above is a separate control.
+        main.addEventListener('click', function () {
+          openLogDocDetail(d);
+        });
+        row.appendChild(main);
+
+        group.appendChild(row);
+      });
+      logDetailDocuments.appendChild(group);
+    });
+    logDocUpdateSendWaButton();
+  }
+
+  function loadLogDetailDocuments(activityId) {
+    logDetailDocuments.innerHTML = '<div class="log-detail-doc-empty">Loading\u2026</div>';
+    fetch('ajax/list_logistic_documents.php?activity_id=' + encodeURIComponent(activityId))
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (currentDetailRow && currentDetailRow.activity_id === activityId) {
+          renderLogDetailDocuments(res.ok ? res.data : []);
+        }
+      })
+      .catch(function () {
+        if (currentDetailRow && currentDetailRow.activity_id === activityId) {
+          logDetailDocuments.innerHTML = '<div class="log-detail-doc-empty">Failed to load documents.</div>';
+        }
+      });
+  }
+
+  function openLogisticDetail(l) {
+    currentDetailRow = l;
+    logDetailTitle.textContent = l.activity_name;
+    logDetailGroups.forEach(function (group) { group.classList.remove('open'); });
+
+    // Reset the Documents card's selection state every time the fly window
+    // is (re)opened — same spirit as groups resetting to collapsed above.
+    logDocSelectMode = false;
+    logDocSelectedIds = {};
+    btnLogDocSelectToggle.textContent = 'Select';
+    currentDocDetail = null;
+    hide(logDocDetailOverlay);
+
+    logDetailActivityRows.innerHTML = '';
+    logDetailActivityRows.appendChild(accordionRow('Activity Code', l.activity_code));
+    logDetailActivityRows.appendChild(accordionRow('Department', l.department));
+    logDetailActivityRows.appendChild(accordionRow('Incoming Date', l.incoming_date || 'Not set yet'));
+
+    logDetailLogisticRows.innerHTML = '';
+    logDetailLogisticRows.appendChild(accordionRow('Primary Packaging', fmtNum(l.primary_qty) + ' ' + (l.primary_unit_label || '') + '  (' + fmtNum(l.primary_total_weight_kg) + ' KG)'));
+    logDetailLogisticRows.appendChild(accordionRowClickable('Remaining Primary Qty', fmtNum(l.remaining_primary_qty) + ' / ' + fmtNum(l.primary_qty), function () { openNormalLedger(l); }));
+    logDetailLogisticRows.appendChild(buildRemainingGauge(l.remaining_primary_qty, l.primary_qty));
+    logDetailLogisticRows.appendChild(accordionRowClickable('Defective Stock', fmtNum(l.defective_qty), function () { openDefectiveHistory(l); }));
+    // Only shown for a product that currently has at least one active
+    // booking (l.booking is null otherwise — see list_logistics.php).
+    if (l.booking) {
+      logDetailLogisticRows.appendChild(accordionRow('Booking',
+        'Total ' + fmtNum(l.booking.total_booked) + ' \u00b7 Taken ' + fmtNum(l.booking.taken)
+        + ' \u00b7 Remaining ' + fmtNum(l.booking.remaining) + ' ' + (l.primary_unit_label || '')));
+    }
+    logDetailLogisticRows.appendChild(accordionRow('Secondary Packaging', fmtNum(l.secondary_qty) + ' ' + (l.secondary_unit_label || '') + '  (' + fmtNum(l.secondary_total_weight_kg) + ' KG)'));
+
+    // "Actual Remaining Qty on Storage" = physically still in the
+    // warehouse right now: free stock (RPQ + defective) PLUS whatever is
+    // reserved by an active booking but not yet released — that qty
+    // hasn't left the building yet, it's just earmarked. Kept as the
+    // headline/boldest figure of this group per user request. See
+    // list_logistics.php for the full calculation.
+    var highlight = document.createElement('div');
+    highlight.className = 'log-detail-highlight';
+    var hLabel = document.createElement('span');
+    hLabel.className = 'log-detail-highlight-label';
+    hLabel.textContent = 'Actual Remaining Qty on Storage';
+    var hValue = document.createElement('span');
+    hValue.className = 'log-detail-highlight-value';
+    hValue.textContent = fmtNum(l.actual_remaining_qty_on_storage) + ' ' + (l.primary_unit_label || '');
+    highlight.appendChild(hLabel);
+    highlight.appendChild(hValue);
+    logDetailLogisticRows.appendChild(highlight);
+
+    loadLogDetailDocuments(l.activity_id);
+
+    show(logDetailOverlay);
+  }
+
+  document.getElementById('btnLogDetailAddDoc').addEventListener('click', function () {
+    if (currentDetailRow) openAddDocument(currentDetailRow);
+  });
+  // Both buttons open the same Edit Logistic form (it already covers
+  // Incoming Date + Primary/Secondary Packaging together, saved in one
+  // request by ajax/update_logistic.php) — split here only as two
+  // contextual entry points next to the fields they change.
+  document.getElementById('btnLogDetailEditDate').addEventListener('click', function () {
+    if (currentDetailRow) openLogisticReverify('edit', currentDetailRow);
+  });
+  document.getElementById('btnLogDetailEditQty').addEventListener('click', function () {
+    if (currentDetailRow) openLogisticReverify('edit', currentDetailRow);
+  });
+  document.getElementById('btnLogDetailDelete').addEventListener('click', function () {
+    if (currentDetailRow) openLogisticReverify('delete', currentDetailRow);
+  });
+  document.getElementById('btnLogDetailClose').addEventListener('click', function () { hide(logDetailOverlay); });
+  logDetailOverlay.addEventListener('click', function (e) {
+    if (e.target === logDetailOverlay) hide(logDetailOverlay);
+  });
 
   function loadLogisticList() {
     fetch('ajax/list_logistics.php')
@@ -2042,6 +2475,9 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     hide(logAddDocOverlay);
     addDocActivityId = null;
     loadLogisticList(); // refresh document counts shown on the row
+    if (currentDetailRow && logDetailOverlay.style.display !== 'none') {
+      loadLogDetailDocuments(currentDetailRow.activity_id);
+    }
   });
 
   document.getElementById('btnLogAddDocUpload').addEventListener('click', function () {
@@ -2531,7 +2967,7 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     var pwd = logReverifyPassword.value;
     logReverifyError.style.display = 'none';
     if (!pwd) {
-      logReverifyError.textContent = 'Password wajib diisi.';
+      logReverifyError.textContent = 'Password is required.';
       logReverifyError.style.display = 'block';
       return;
     }
@@ -2543,7 +2979,7 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
       .then(function (r) { return r.json(); })
       .then(function (res) {
         if (!res.ok) {
-          logReverifyError.textContent = res.message || 'Password salah.';
+          logReverifyError.textContent = res.message || 'Incorrect password.';
           logReverifyError.style.display = 'block';
           return;
         }
@@ -2552,10 +2988,14 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
           openEditLogistic(pendingLogisticRow);
         } else if (pendingLogisticAction === 'delete') {
           openDeleteLogistic(pendingLogisticRow);
+        } else if (pendingLogisticAction === 'deleteDoc') {
+          submitDeleteLogisticDocument(pendingLogisticRow);
+        } else if (pendingLogisticAction === 'updateDoc') {
+          openUpdateLogisticDocument(pendingLogisticRow);
         }
       })
       .catch(function () {
-        logReverifyError.textContent = 'Gagal menghubungi server.';
+        logReverifyError.textContent = 'Failed to reach the server.';
         logReverifyError.style.display = 'block';
       });
   }
@@ -2567,6 +3007,7 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
 
   // --- Edit Logistic ---
   var logEditActivityLabel = document.getElementById('logEditActivityLabel');
+  var logEditProductName   = document.getElementById('logEditProductName');
   var logEditIncomingDate  = document.getElementById('logEditIncomingDate');
   var logEditPrimaryQty    = document.getElementById('logEditPrimaryQty');
   var logEditPrimaryUnit   = document.getElementById('logEditPrimaryUnit');
@@ -2588,12 +3029,26 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     });
   });
 
-  function selectUnitByLabel(select, label) {
+  // Labels aren't unique — two units can share the same label with a
+  // different weight_kg (that's why the dropdown text itself shows
+  // "LABEL @ WEIGHT kg"). Matching by label alone would silently settle on
+  // whichever same-labeled option happens to come last in the list, not
+  // necessarily the one actually stored on this row. weight (and, for
+  // secondary units, ratio) must match too to pick the right one.
+  function selectUnitByLabel(select, label, weightKg, ratio) {
     var match = null;
+    var exactMatch = null;
     Array.prototype.forEach.call(select.options, function (opt) {
-      if (opt.getAttribute('data-label') === label) match = opt;
+      if (opt.getAttribute('data-label') !== label) return;
+      match = opt; // fallback: last same-label option, if nothing matches more precisely
+      var weightOk = weightKg === undefined || weightKg === null
+        || parseFloat(opt.getAttribute('data-weight')) === parseFloat(weightKg);
+      var ratioOk = ratio === undefined || ratio === null
+        || parseFloat(opt.getAttribute('data-ratio')) === parseFloat(ratio);
+      if (weightOk && ratioOk) exactMatch = opt;
     });
-    select.value = match ? match.value : '';
+    var chosen = exactMatch || match;
+    select.value = chosen ? chosen.value : '';
   }
 
   function recalcEditPackaging() {
@@ -2663,7 +3118,8 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     logEditPrimaryQty.disabled = false;
     logEditSecondaryQty.disabled = false;
 
-    logEditActivityLabel.value = row.activity_code + ' — ' + row.activity_name;
+    logEditActivityLabel.value = row.activity_code;
+    logEditProductName.value = row.activity_name;
     logEditIncomingDate.value = row.incoming_date || '';
 
     Promise.all([
@@ -2680,8 +3136,8 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
           .catch(function () { resolve(); });
       })
     ]).then(function () {
-      selectUnitByLabel(logEditPrimaryUnit, row.primary_unit_label);
-      selectUnitByLabel(logEditSecondaryUnit, row.secondary_unit_label);
+      selectUnitByLabel(logEditPrimaryUnit, row.primary_unit_label, row.primary_unit_weight_kg);
+      selectUnitByLabel(logEditSecondaryUnit, row.secondary_unit_label, row.secondary_unit_weight_kg, row.secondary_ratio_per_primary);
       logEditPrimaryQty.value = row.primary_qty !== null ? formatNumberInput(String(row.primary_qty)) : '';
       logEditSecondaryQty.value = '';
       recalcEditPackaging();
@@ -2704,6 +3160,7 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
 
     var payload = new URLSearchParams({
       id: pendingLogisticRow.id,
+      product_name: pendingLogisticRow.activity_name,
       incoming_date: logEditIncomingDate.value,
       primary_qty: isNaN(primaryQtyClean) ? '' : String(primaryQtyClean),
       primary_unit_label: pOpt ? (pOpt.getAttribute('data-label') || '') : '',
@@ -2728,16 +3185,18 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
           return;
         }
         if (!res.ok) {
-          logEditError.textContent = res.message || 'Gagal menyimpan perubahan.';
+          logEditError.textContent = res.message || 'Failed to save changes.';
           logEditError.style.display = 'block';
           return;
         }
         hide(logEditOverlay);
         pendingLogisticRow = null;
+        hide(logDetailOverlay);
+        currentDetailRow = null;
         loadLogisticList();
       })
       .catch(function () {
-        logEditError.textContent = 'Gagal menghubungi server.';
+        logEditError.textContent = 'Failed to reach the server.';
         logEditError.style.display = 'block';
       });
   });
@@ -2779,17 +3238,150 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
           return;
         }
         if (!res.ok) {
-          logDeleteError.textContent = res.message || 'Gagal menghapus logistic.';
+          logDeleteError.textContent = res.message || 'Failed to delete logistic.';
           logDeleteError.style.display = 'block';
           return;
         }
         hide(logDeleteOverlay);
         pendingLogisticRow = null;
+        hide(logDetailOverlay);
+        currentDetailRow = null;
         loadLogisticList();
       })
       .catch(function () {
-        logDeleteError.textContent = 'Gagal menghubungi server.';
+        logDeleteError.textContent = 'Failed to reach the server.';
         logDeleteError.style.display = 'block';
+      });
+  });
+
+  // --- Document Detail fly window (opened by clicking a row's name/date) ---
+  var logDocDetailOverlay = document.getElementById('logDocDetailOverlay');
+  var logDocDetailName    = document.getElementById('logDocDetailName');
+  var logDocDetailType    = document.getElementById('logDocDetailType');
+  var logDocDetailDate    = document.getElementById('logDocDetailDate');
+  var currentDocDetail    = null; // the document row this fly window is showing
+
+  var logDocTypeLabels = { shipper: 'Shipper', custom: 'Custom', consignee: 'Consignee' };
+
+  function openLogDocDetail(d) {
+    currentDocDetail = d;
+    logDocDetailName.value = d.document_name;
+    logDocDetailType.value = logDocTypeLabels[d.document_type] || d.document_type;
+    logDocDetailDate.value = d.document_date || '\u2014';
+    show(logDocDetailOverlay);
+  }
+
+  document.getElementById('btnLogDocDetailClose').addEventListener('click', function () {
+    hide(logDocDetailOverlay);
+    currentDocDetail = null;
+  });
+  logDocDetailOverlay.addEventListener('click', function (e) {
+    if (e.target === logDocDetailOverlay) { hide(logDocDetailOverlay); currentDocDetail = null; }
+  });
+
+  document.getElementById('btnLogDocDetailOpen').addEventListener('click', function () {
+    if (!currentDocDetail) return;
+    window.open('ajax/download_logistic_document.php?id=' + encodeURIComponent(currentDocDetail.id), '_blank');
+  });
+
+  document.getElementById('btnLogDocDetailUpdate').addEventListener('click', function () {
+    if (!currentDocDetail) return;
+    hide(logDocDetailOverlay);
+    openLogisticReverify('updateDoc', currentDocDetail);
+  });
+
+  document.getElementById('btnLogDocDetailDelete').addEventListener('click', function () {
+    if (!currentDocDetail) return;
+    hide(logDocDetailOverlay);
+    openLogisticReverify('deleteDoc', currentDocDetail);
+  });
+
+  // --- Delete Document (reverify-gated, ajax/delete_logistic_document.php) ---
+  // pendingLogisticRow here is the DOCUMENT row ({id, document_type,
+  // document_name, document_date, file_path}) from
+  // list_logistic_documents.php, not a logistic row — openLogisticReverify
+  // is reused as-is, it just stores whatever row is passed to it.
+  function submitDeleteLogisticDocument(doc) {
+    fetch('ajax/delete_logistic_document.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id: doc.id }).toString()
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res.success === false) {
+          // Reverify window (120s) expired between confirming the password
+          // and this call going out — ask again, same recovery path as
+          // Delete Logistic above.
+          openLogisticReverify('deleteDoc', doc);
+          return;
+        }
+        if (!res.success) {
+          alert(res.message || 'Failed to delete document.');
+          return;
+        }
+        if (currentDetailRow) loadLogDetailDocuments(currentDetailRow.activity_id);
+      })
+      .catch(function () {
+        alert('Failed to reach the server.');
+      });
+  }
+
+  // --- Update Document (reverify-gated, ajax/update_logistic_document.php) ---
+  var logUpdateDocOverlay = document.getElementById('logUpdateDocOverlay');
+  var logUpdateDocLabel   = document.getElementById('logUpdateDocLabel');
+  var logUpdateDocFile    = document.getElementById('logUpdateDocFile');
+  var logUpdateDocMsg     = document.getElementById('logUpdateDocMsg');
+  var pendingUpdateDoc    = null;
+
+  function openUpdateLogisticDocument(doc) {
+    pendingUpdateDoc = doc;
+    logUpdateDocLabel.value = doc.document_name;
+    logUpdateDocFile.value = '';
+    logUpdateDocMsg.style.display = 'none';
+    show(logUpdateDocOverlay);
+  }
+
+  document.getElementById('btnLogUpdateDocCancel').addEventListener('click', function () {
+    hide(logUpdateDocOverlay);
+    pendingUpdateDoc = null;
+  });
+
+  document.getElementById('btnLogUpdateDocSave').addEventListener('click', function () {
+    logUpdateDocMsg.style.display = 'none';
+    if (!pendingUpdateDoc) return;
+    if (!logUpdateDocFile.files.length) {
+      logUpdateDocMsg.textContent = 'Choose a file first.';
+      logUpdateDocMsg.style.display = 'block';
+      return;
+    }
+    var fd = new FormData();
+    fd.append('id', pendingUpdateDoc.id);
+    fd.append('file', logUpdateDocFile.files[0]);
+
+    fetch('ajax/update_logistic_document.php', { method: 'POST', body: fd })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res.success === false) {
+          // Reverify window expired — ask again, then let the user retry
+          // the whole Update step (file input isn't preserved across the
+          // password re-prompt, same tradeoff as Delete Logistic above).
+          hide(logUpdateDocOverlay);
+          openLogisticReverify('updateDoc', pendingUpdateDoc);
+          return;
+        }
+        if (!res.ok) {
+          logUpdateDocMsg.textContent = res.message || 'Failed to update document.';
+          logUpdateDocMsg.style.display = 'block';
+          return;
+        }
+        hide(logUpdateDocOverlay);
+        pendingUpdateDoc = null;
+        if (currentDetailRow) loadLogDetailDocuments(currentDetailRow.activity_id);
+      })
+      .catch(function () {
+        logUpdateDocMsg.textContent = 'Failed to reach the server.';
+        logUpdateDocMsg.style.display = 'block';
       });
   });
 
