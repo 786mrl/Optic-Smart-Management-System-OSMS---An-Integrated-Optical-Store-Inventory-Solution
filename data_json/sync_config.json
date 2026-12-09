@@ -1,7 +1,7 @@
 {
-    "pc_ip": "192.168.18.65",
+    "pc_ip": "192.168.1.7",
     "pc_port": "80",
-    "android_ip": "192.168.18.4",
+    "android_ip": "192.168.1.3",
     "android_port": "8080",
     "last_used_device": "pc"
 }

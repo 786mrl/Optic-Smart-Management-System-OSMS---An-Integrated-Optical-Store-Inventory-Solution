@@ -17,6 +17,12 @@
             "label": "NO PRIMARY CARTON",
             "ratio_per_primary": 1,
             "weight_kg": 5
+        },
+        {
+            "id": 4,
+            "label": "BABY CARTON",
+            "ratio_per_primary": 12,
+            "weight_kg": 0.5521066070858
         }
     ]
 }

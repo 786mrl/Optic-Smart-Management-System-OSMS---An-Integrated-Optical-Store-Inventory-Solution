@@ -13,6 +13,11 @@
             "id": 2,
             "label": "MASTER CARTON",
             "weight_kg": 5
+        },
+        {
+            "id": 3,
+            "label": "MASTER CARTON",
+            "weight_kg": 6.6252792850303
         }
     ]
 }
