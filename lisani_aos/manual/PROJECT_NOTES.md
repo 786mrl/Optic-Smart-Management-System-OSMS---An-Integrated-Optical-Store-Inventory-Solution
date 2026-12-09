@@ -1,6 +1,7 @@
 # PROJECT_NOTES — lisani_aos
 
-> Versi ringkas (20 Nov 2026): hanya kondisi sekarang, aturan bisnis, peta file, dan pekerjaan terbuka.
+> Versi ringkas (9 Des 2026): hanya kondisi sekarang, aturan bisnis, peta file, dan pekerjaan terbuka. Semua fitur
+> di bawah ini sudah ditest (tidak ada lagi tag BELUM DITES per 9 Des 2026).
 > Riwayat per sesi ada di `NOTES_ARCHIVE.md` (upload hanya jika perlu tahu ALASAN keputusan lama).
 > Pekerjaan baru: tambahkan ±10 baris di "Log terbaru" (§8). Setelah dites, lebur ke modul terkait dan hapus dari log.
 
@@ -209,6 +210,15 @@ optic_pos/
   seharusnya `'isssssiisi'` saat insert ke `customer_credit_sources` — posisi kolom tanggal `s` dan user_id `i`
   ketukar, MySQL tolak dengan "Incorrect date value").
 
+- **logistic_documents**: `id, activity_id, document_type` enum(`shipper`,`custom`,`consignee`), `document_name`
+  varchar(150), `document_date` date NULL, `file_path` varchar(255), `uploaded_by` int NULL, `uploaded_at` datetime
+  (dikonfirmasi via `DESCRIBE`, tidak ada kolom lain).
+- **archived_documents**: dokumen bebas-format di Document Tools → Document Archive (lihat §6), migration
+  `migration_archived_documents.sql` sudah dijalankan.
+- **disbursement_additional_documents**: `id, transaction_id, document_path, original_name, created_at` — tanpa FK
+  ke `transactions` (pola sama `refund_bank_fees`/`disbursement_bank_fees`), migration
+  `migration_disbursement_additional_documents.sql` sudah dijalankan.
+
 ## 5. Aturan bisnis (invarian, jangan dilanggar)
 1. **Stok dua bucket independen**: `remaining_primary_qty` = normal, `defective_qty` = defective. Satu-satunya jalan
    defective → normal adalah aksi manual **Repair to Normal Stock**. Order dari defective memotong `defective_qty`
@@ -362,12 +372,46 @@ Viewer + OCR dipakai bersama dengan upload bukti pembayaran (satu instance, dipi
   `disbursement_bank_fees` (lihat §4) kalau > 0. Validasi: fee tidak boleh ≥ gross. Bank Fee ikut Currency/Exchange
   Rate yang SAMA dengan Transaction Amount (bukan selector sendiri). Field Bank Fee juga muncul di Field Picker
   (tombol "Fields" di viewer) saat wizard Disbursement aktif.
+- **Additional Documents** (0 atau lebih file lampiran selain slip transfer — invoice, PO, dll; beda dari slip yang
+  tetap cuma 1 file tanpa OCR): input `<input type="file" multiple>` baru (`capAdditionalDocsInput`) di bawah input
+  slip, append-only (`capAdditionalFiles`), preview nama file di `capAdditionalDocsList`, direset di
+  `resetCaptureForm()`. Validasi file sama seperti slip (PDF/JPG/PNG/WEBP, 1 byte–20 MB per file), tanpa batas
+  jumlah. Disimpan di folder baru di dalam `.../disbursement/`, nama folder = nama file slip tanpa ekstensi
+  (`$baseName` di `create_disbursement.php`), file di dalamnya `<slug>_<n>.<ext>` berurutan. Insert ke tabel
+  `disbursement_additional_documents` (lihat §4) dalam transaction yang sama dengan insert
+  `transactions`/`transaction_disbursements`; rollback juga hapus semua file tambahan yang sempat ter-upload.
+  **Di Report/Ledger**: klik Description baris Disbursement tetap lewat `ajax/view_proof.php` — kalau ada dokumen
+  tambahan, balas halaman HTML kecil berisi link slip + tiap dokumen tambahan (param baru `doc=slip`/`doc=<id>`);
+  kalau tidak ada, perilaku lama (langsung stream slip) tidak berubah.
 
 **Settings**: Company Documents (upload/edit/delete→recycle/share WA/download) dan Company Bank Accounts (autocomplete
 dari `bank_accounts.json`, tanpa password).
 
-**Logistic** (hanya departemen `dates`): lihat §4/§5 untuk model data & invarian stok; UI List/Movements/Create New
-Logistic standar (accordion per activity code, form tambah produk per activity code).
+**Logistic** (hanya departemen `dates`; lihat §4/§5 untuk model data & invarian stok). Tab Movements/Create New
+Logistic standar (accordion per activity code, form tambah produk per activity code). Tab **List**: tiap baris
+"push card" datar (tap → fly window `logDetailOverlay`, 3 card collapsible exclusive):
+1. **Activity Details** — Activity Code, Department, Incoming Date + tombol "Edit Incoming Date".
+2. **Logistic** — Remaining/Defective/Booking qty, Actual Remaining Qty on Storage diboldkan besar + tombol "Edit
+   Packaging Quantity". Kedua tombol Edit memanggil form Edit Logistic yang sama (`update_logistic.php`). Form ini
+   punya field **Product Name** terpisah (`#logEditProductName`, isi `row.activity_name` — penamaan field di
+   `list_logistics.php` menyesatkan: `activity_name` per baris sebenarnya isi `product_name`, bukan nama activity
+   code) dan payload save mengirim `product_name: pendingLogisticRow.activity_name` (dulu tidak dikirim sama
+   sekali → selalu gagal "Product name is required"). Dropdown unit Primary/Secondary dipilih ulang via
+   `selectUnitByLabel(select, label, weightKg, ratio)` — cocokkan label+weight (+ratio untuk secondary) dulu,
+   baru fallback cocok-label-saja (perlu karena `manage_packaging_units.php` bisa punya label sama dengan weight
+   beda).
+3. **Documents** — list per dokumen (Shipper/Custom/Consignee) via `ajax/list_logistic_documents.php`. Klik
+   dokumen → fly window `logDocDetailOverlay`: **Open** (tab baru, `download_logistic_document.php?id=`),
+   **Update** (ganti file, metadata tetap, file lama ke recycle dulu, reverify-gated), **Delete** (hard-delete +
+   recycle + bersihkan folder kosong, reverify-gated). Double-click field manapun → semua 3 field (Name/Type/Date)
+   jadi editable sekaligus, tombol footer berubah jadi **Save** (`ajax/edit_logistic_document.php`, `file_path`
+   tidak disentuh). Tombol **Select** (checkbox per dokumen) → **Send via WhatsApp**: download saja (1 file
+   langsung, >1 file di-zip via `ajax/bulk_download_logistic_documents.php`), tidak ada integrasi WA otomatis
+   (user attach manual, keputusan sadar). Modal "Add Document" sekarang cuma form upload (list dokumen lama di
+   modal ini dihapus; card Documents di fly window tetap auto-refresh setelah upload sukses).
+   Semua `.modal-overlay` di file ini tidak punya z-index sendiri — urutan tampil murni dari urutan markup HTML
+   (elemen terakhir tampil paling atas); `logDetailOverlay` ditulis paling awal supaya tidak tertutup
+   overlay lain yang dibuka di atasnya.
 
 **Sales Transaction** (4 tab — Activity Code/Customer List/Itemized Pricing dibahas terpisah di atas; tab ini fokus
 New Order, Customers, Returns, Booking):
@@ -523,6 +567,33 @@ tetap `fmtIDR`; CSV tetap angka mentah + kolom Type). Belum ada: edit kategori t
   TIDAK pakai `data-rpt-accordion` (jadi bisa dibuka bersamaan, beda dari Totals/Bank Accounts yang exclusive).
   Urutan card: Filter → Ledger → Totals → Bank Accounts → Charts → Receivables. Card Filter membungkus toolbar
   From/To/Activity Code + tombol Apply/Clear/Export CSV.
+- **Ledger view filter per-kolom (client-side, 9 Des 2026, SUDAH DITES)**: terpisah dari card Filter di atas (yang
+  itu tetap kirim `date_from/date_to/activity_id` ke `get_finance_report.php` seperti biasa) — ini TIDAK menambah
+  query/endpoint baru, murni mengubah tampilan dari data `data.ledger` yang sudah diterima. Tiap `<th>` kolom
+  Date/Type/Account/Category/Notes jadi clickable (`th[data-rpt-filter-col]`, class `.rpt-th-filter`, caret `▾`
+  literal di labelnya), klik membuka **satu fly window yang sama** (`#rptHeadPopoverBackdrop`, SELALU di tengah
+  layar — fixed+flex-center, pola sama seperti modal `#rptCreditDetailOverlay` yang sudah ada — bukan menempel di
+  bawah header yang diklik), judul popover (`#rptHeadPopoverTitle`) berganti sesuai kolom ("Filter: Date" dst).
+  - **Date**: popover berisi From/To (date input) + Sort (Oldest first/Newest first) — satu-satunya kolom
+    berbentuk range+sort, bukan checklist.
+  - **Type/Account/Category/Notes**: popover berisi checklist dari nilai unik yang ADA di ledger saat itu (bukan
+    daftar tetap). State disimpan sebagai **excluded-set** (`ledgerColumnState[col][value] = true` = disembunyikan)
+    supaya nilai baru yang muncul setelah reload otomatis ikut tampil, bukan ikut tersembunyi.
+  - Tombol **Apply** (commit ke `ledgerColumnState`, re-render) dan **Clear** (reset kolom itu saja ke default).
+    Klik backdrop di luar kotak popover = tutup tanpa Apply.
+  - Tombol **Select All / Unselect All** (`#rptHeadPopoverToggleAll`) — satu tombol, label tukar sendiri (semua
+    checkbox tercentang → label "Unselect All", ada yang tidak tercentang → "Select All"), ikut sinkron saat user
+    centang/uncentang manual satu-satu. Disembunyikan di popover Date.
+  - `<th>` yang kolomnya sedang terfilter/tersortir non-default dapat class `.rpt-th-active` (hijau) via
+    `updateFilterHeaderHighlight()`.
+  - **Running Balance TIDAK ikut berubah saat difilter/disortir** — dihitung SEKALI di `prepareLedgerView()` sesaat
+    setelah data server diterima, urutan ASC asli wajib (lihat gotcha §3 #9), disimpan per baris sebagai
+    `row._runningBalance`; filter/sort hanya mengubah array mana yang dikirim ke `renderLedger()`
+    (`applyLedgerView()`), tidak pernah recompute nilainya.
+  - Baris **Total** di `<tfoot>` = net dari baris yang SEDANG TAMPIL (bukan saldo akhir keseluruhan ledger) —
+    keputusan sadar supaya "saldo akhir" yang ditampilkan match dengan apa yang user lihat setelah difilter.
+  - CSV export (`rptExportCsv`) TIDAK berubah — tetap pakai `window._rptLastLedger` (data mentah server, ASC, tidak
+    tersentuh filter/sort tampilan ini).
 
 **Investor** (`investor_content.php` + `ajax/investor_api.php`, satu endpoint untuk semua aksi; rumus & invarian di
 §4–5 di atas; triple-click login untuk masuk extended mode, lihat §1):
@@ -601,6 +672,15 @@ tetap `fmtIDR`; CSV tetap angka mentah + kolom Type). Belum ada: edit kategori t
   Background/Ink Contrast), Guide Lines (garis merah solid + tombol Remove Guide Lines), tombol -/+ ukuran tidak
   menutup ribbon, panel dropdown `position:fixed` + clamp viewport. Clear All tanpa password.
 
+- *Document Archive* (card ke-4, sejajar Signature/Letterhead Library/Document Editor): "Document Editor minus
+  editing" — upload file **jenis apapun** (tanpa whitelist ekstensi, maks 50 MB) langsung disimpan apa adanya
+  (tanpa kanvas Fabric.js/blocks/deskew/recombine FPDF). Field sama seperti Document Editor (Document Name, Date,
+  Activity Title — datalist `sigActivityOptions` yang sama). Tabel `archived_documents` (lihat §4), storage
+  `storage/company_activity/{y}/{m}/{slug}/archived_documents/{file}`. List + Delete (pola sama Letterhead,
+  reverify-gated, pindah ke recycle + bersihkan folder kosong) + Download (stream file asli, Content-Type
+  fallback `application/octet-stream` untuk ekstensi tak dikenal). File: `ajax/upload_archived_document.php`,
+  `ajax/list_archived_documents.php`, `ajax/delete_archived_document.php`, `ajax/download_archived_document.php`.
+
 ## 7. Peta endpoint (`ajax/`)
 - **Auth/util**: `verify_password.php`, `_require_reverify.php`, `_order_patterns.php`, `_invoice_pdf.php`.
 - **Activity/Customer/Settings**: `create|update|delete|list|preview_activity_code`, `manage_departments`,
@@ -664,154 +744,24 @@ tetap `fmtIDR`; CSV tetap angka mentah + kolom Type). Belum ada: edit kategori t
 
 ## 8. Pekerjaan terbuka
 
-- **Logistic List — redesain fly window + grouped cards** (1 Des 2026, user request, BELUM DITES — beberapa putaran
-  revisi desain sudah masuk, belum ada konfirmasi hasil tes dari user): tab Logistic List (`logistic_content.php`)
-  sekarang tiap baris adalah "push card" datar (tap = buka `logDetailOverlay`), BUKAN lagi accordion collapse/expand
-  inline. Fly window berisi 3 card **collapsible** (`.log-detail-collapsible`, default collapsed tiap kali fly window
-  dibuka, **exclusive** — buka satu card otomatis menutup card lain, mirip accordion):
-  1. **Activity Details**: Activity Code, Department, Incoming Date + tombol **"Edit Incoming Date"** di dalam card.
-  2. **Logistic**: Primary Packaging, Remaining Primary Qty (masih klik → buka ledger lama + gauge bar animasi
-     `.log-gauge`, warna ok/low/critical dari rasio remaining/primary), Defective Stock (masih klik → buka history
-     lama), Booking kalau ada, Secondary Packaging, lalu **Actual Remaining Qty on Storage** diboldkan besar sebagai
-     angka utama (`.log-detail-highlight`) + tombol **"Edit Packaging Quantity"** di dalam card.
-  3. **Documents**: list asli per dokumen dikelompokkan Shipper/Custom/Consignee via
-     `ajax/list_logistic_documents.php` (bukan cuma hitungan seperti sebelumnya) + tombol **"Add Document"** di
-     dalam card.
-  Tombol "Edit Incoming Date" dan "Edit Packaging Quantity" dua-duanya memanggil form Edit Logistic yang SAMA
-  (`openLogisticReverify('edit', row)` → field Incoming Date + Primary/Secondary tetap satu form, disimpan sekaligus
-  oleh `update_logistic.php` yang tidak diubah) — dipisah cuma sebagai dua titik akses sesuai card-nya, bukan dipecah
-  di backend. Tombol Add Document/Edit/Delete dipindah dari posisi lama (accordion body) ke dalam card/footer fly
-  window, semua pakai warna `btn-primary` (Add/Edit) atau `btn-danger` (Delete) supaya jelas kelihatan sebagai
-  tombol — cuma Close yang tetap `btn-secondary`. Fly window otomatis tertutup setelah Edit/Delete sukses.
-  **Stacking order fix**: semua `.modal-overlay` di file ini tidak punya `z-index` sendiri, jadi urutannya murni
-  dari urutan elemen di HTML (yang terakhir ditulis tampil paling atas) — `logDetailOverlay` sempat ditulis PALING
-  AKHIR sehingga menutupi Reverify/Edit/Delete/Add Document saat dibuka bertumpuk. Diperbaiki dengan memindahkan
-  markup `logDetailOverlay` ke **paling awal** di antara overlay-overlay terkait Logistic (sebelum
-  `logReverifyOverlay`), BUKAN dengan menambah z-index baru — kalau nanti ada overlay baru yang harus tampil DI ATAS
-  fly window lain, taruh markup-nya lebih akhir di HTML, bukan di awal. CSS/JS baru murni di `logistic_content.php`,
-  tidak menyentuh tab Movements/Create maupun file lain.
-
-- **Fix: Edit Logistic selalu gagal "Product name is required"** (8 Des 2026, SUDAH DITES user, bug ditemukan +
-  diperbaiki dalam sesi ini): tombol "Edit Incoming Date"/"Edit Packaging Quantity" (lihat poin redesain di atas)
-  memanggil `update_logistic.php`, yang memvalidasi `product_name` wajib + unik per `activity_id` (DISENGAJA — satu
-  activity code bisa punya >1 produk). Tapi form Edit Logistic tidak punya input Product Name sama sekali, dan
-  payload JS-nya (`btnLogEditSave` di `logistic_content.php`) tidak pernah mengirim `product_name` → selalu kebaca
-  kosong di server, padahal produknya sudah ada. Diperbaiki dengan mengirim ulang nama produk yang sudah ada:
-  `product_name: pendingLogisticRow.activity_name` ditambahkan ke payload (row dari `list_logistics.php` memakai
-  key **`activity_name` untuk isi `product_name`** per baris — penamaan field menyesatkan, bukan nama activity
-  code, catat supaya tidak salah tebak lagi di masa depan). Nama produk tidak ikut diedit user, cuma di-pass-through
-  apa adanya.
-  Sekaligus (user minta): semua pesan error di `update_logistic.php` (server) dan di blok
-  Reverify/Edit/Delete Logistic `logistic_content.php` (client fallback) diterjemahkan ke Inggris, sesuai konvensi
-  §3 "UI = Inggris" yang sebelumnya belum konsisten di bagian ini.
-
-- **Fix: Edit Logistic — Primary/Secondary Packaging unit balik ke yang salah setelah save** (8 Des 2026,
-  SUDAH DITES user, confirmed fixed): save sebenarnya SUDAH BENAR dari awal (DB tersimpan sesuai pilihan user).
-  Bug-nya di cara form Edit **memilih ulang** opsi dropdown saat dibuka: `manage_packaging_units.php` bisa
-  mengembalikan 2+ unit dengan `label` SAMA tapi `weight_kg` BEDA (makanya teks dropdown sengaja ditulis
-  "LABEL @ WEIGHT kg" supaya user bisa bedakan secara visual) — tapi `selectUnitByLabel()` di `logistic_content.php`
-  hanya cocokkan `label` saja, jadi kalau ada duplikat label dia selalu jatuh ke opsi terakhir yang labelnya cocok
-  di daftar, bukan unit yang sebenarnya tersimpan di baris itu. Diperbaiki dua sisi:
-  1. `list_logistics.php` sekarang juga mengirim `primary_unit_weight_kg`, `secondary_unit_weight_kg`,
-     `secondary_ratio_per_primary` di tiap row (sebelumnya TIDAK dikirim sama sekali ke frontend — hanya label).
-  2. `selectUnitByLabel(select, label, weightKg, ratio)` di `logistic_content.php` sekarang cocokkan `label + weight`
-     (+ `ratio` untuk secondary) dulu sebagai exact match, baru fallback ke cocok-label-saja kalau tidak ada yang
-     presisi. Dipanggil dari `openEditLogistic()` dengan `row.primary_unit_weight_kg` /
-     `row.secondary_unit_weight_kg` + `row.secondary_ratio_per_primary` yang baru.
-
-- **Fix: Edit Logistic — Product Name tidak kelihatan** (8 Des 2026, SUDAH DITES user, confirmed fixed): nama
-  produk sebenarnya SELALU ada (field `row.activity_name` — **catatan penamaan menyesatkan**: di `list_logistics.php`
-  key `activity_name` per row sebenarnya isinya `product_name`, BUKAN nama activity code aslinya, lihat juga poin
-  "Fix: Edit Logistic selalu gagal..." di atas), tapi sebelumnya cuma digabung diam-diam ke dalam teks field
-  "Activity Code" (`row.activity_code + ' — ' + row.activity_name`), jadi user tidak melihatnya sebagai field
-  Product Name tersendiri — gampang terlewat kalau ada >1 produk per activity code. Diperbaiki dengan memisah jadi
-  dua field disabled terpisah di form Edit Logistic: "Activity Code" (sekarang murni `row.activity_code`) dan
-  "Product Name" baru (`#logEditProductName`, isi `row.activity_name`). Payload save (`product_name:
-  pendingLogisticRow.activity_name`, lihat poin sebelumnya) tidak berubah — ini murni perbaikan tampilan.
-
-- **Logistic List — Documents card, aksi per-dokumen + kirim WA** (8 Des 2026, BELUM DITES): fly window detail
-  (`logDetailOverlay`) tab Logistic List, card Documents. Open/Update/Delete TIDAK tampil inline di row — klik nama
-  dokumen (row) membuka **fly window baru `logDocDetailOverlay`** ("Document Detail") berisi info dokumen (nama,
-  type, tanggal) + 3 tombol itu di footer-nya; klik row ini tetap jalan walau mode Select (checkbox) sedang aktif,
-  keduanya independen. **Open** (new tab, session biasa, tanpa reverify — `ajax/download_logistic_document.php?id=`),
-  **Update** (ganti file, DB row/metadata TETAP, hanya `file_path` berubah; file lama dipindah ke
-  `storage/recycle/logistic_documents/` dulu baru file baru ditulis — reverify-gated pola (b), action baru
-  `'updateDoc'` di `openLogisticReverify()`, lanjut ke modal `logUpdateDocOverlay` yang sudah ada), **Delete**
-  (hard-delete row + pindah file ke recycle + bersihkan folder `import_documents/{type}/` kosong, stop di folder
-  activity sendiri — reverify-gated pola (b), action `'deleteDoc'`, endpoint `ajax/delete_logistic_document.php`,
-  pola sama persis `delete_archived_document.php`). Tombol **Select** toggle mode checkbox per dokumen → **Send via WhatsApp**: hanya
-  download (1 file langsung, >1 file di-zip via `ZipArchive` — `ajax/bulk_download_logistic_documents.php?ids=`),
-  TIDAK ada integrasi WA otomatis, user attach manual sendiri (keputusan user). **Opsi "gabung jadi 1 PDF" (karena
-  file campuran PDF/Word/gambar) SENGAJA DI-SKIP** — butuh LibreOffice (`docx`→PDF) + library merge PDF, belum
-  dikonfirmasi tersedia di server produksi; begitu juga `ZipArchive` sendiri belum dipastikan aktif
-  (`bulk_download_logistic_documents.php` kasih pesan error jelas kalau class tidak ada, bukan fatal error polos).
-  File baru: `ajax/delete_logistic_document.php`, `ajax/update_logistic_document.php`,
-  **Edit metadata via double-click (8 Des 2026, BELUM DITES)**: di dalam `logDocDetailOverlay`, field
-  Name/Type/Date tampil `disabled` secara default. **Double-click** di area field manapun (`#logDocDetailFields`)
-  membuka SEMUA 3 field sekaligus jadi editable (bukan per-field) dan menukar tombol footer Close/Delete/Update/Open
-  menjadi satu tombol **Save** (reverify-gated, action baru `'editDoc'`, endpoint `ajax/edit_logistic_document.php`
-  — update `document_type/document_name/document_date` saja, `file_path` TIDAK disentuh, dicek ulang uniqueness
-  nama per-activity sama seperti upload, dikecualikan id-nya sendiri). Klik luar overlay/tombol Close dinonaktifkan
-  selama mode editing supaya tidak batal tanpa sengaja.
-  **Modal "Add Document" (`logAddDocOverlay`) list dokumen lama DIHAPUS** — sebelumnya menampilkan daftar dokumen
-  yang sudah ada di bawah form upload (`renderAddDocUploadedList`/`loadAddDocUploadedList`, fetch ke
-  `list_logistic_documents.php`), sekarang modal ini cuma form upload saja. Card Documents di `logDetailOverlay`
-  tetap di-refresh otomatis setelah upload sukses (`loadLogDetailDocuments` dipanggil langsung, tidak lagi lewat
-  list di dalam modal).
-  File baru: `ajax/edit_logistic_document.php`. Struktur
-  `logistic_documents` sudah dikonfirmasi via `DESCRIBE` (8 Des 2026) cocok dengan asumsi di atas: `id, activity_id,
-  document_type enum('shipper','custom','consignee'), document_name varchar(150), document_date date NULL,
-  file_path varchar(255), uploaded_by int NULL, uploaded_at datetime` — tidak ada kolom lain, tidak ada perubahan
-  kode yang diperlukan. Masih BELUM DITES jalan (upload/list sudah jalan sebelumnya, fitur baru di atas belum).
+Semua fitur dari log sesi sebelumnya sudah ditest dan dilebur ke §4/§6 (Logistic List redesign + 3 fix Edit
+Logistic, Documents card per-dokumen + edit metadata, Document Archive, Disbursement Additional Documents).
+Yang tersisa di bawah ini murni belum dibangun atau menunggu keputusan user.
 
 Belum dibangun (disengaja, bukan bug):
-- Fitur pembayaran bersama (disebut user saat desain Create New Logistic). Baru placeholder di form.
-- Filter/pagination Movements; retention `storage/recycle/`; `customers.profit`; edit/hapus alias & order; aturan stok minus;
-  uppercase server di `manage_packaging_units.php`.
-- Data lama order yang sudah terpecah sebelum `batch_id` tetap terpisah. Skrip migrasi belum dibuat.
+- Fitur pembayaran bersama di Create New Logistic (baru placeholder di form).
+- Filter/pagination Movements; retention `storage/recycle/`; `customers.profit`; edit/hapus alias & order; aturan
+  stok minus; uppercase server di `manage_packaging_units.php`.
+- Data lama order yang sudah terpecah sebelum `batch_id` tetap terpisah (skrip migrasi belum dibuat).
 - Opsi: `DROP COLUMN logistics.defective_reference_price` (ireversibel, belum dijalankan).
 - Opsi: host Chart.js lokal di server, kalau jaringan user terus memblokir cdnjs.
-- Finance Report belum menampilkan breakdown refund per credit_source_id yang direfund (butuh kolom FK baru
-  `credit_source_id` nullable di `invoice_refunds` kalau mau dikerjakan — `invoice_refunds` hanya terikat ke
-  `customer_id`, tidak ke sumber credit spesifik).
+- Finance Report belum menampilkan breakdown refund per `credit_source_id` yang direfund (butuh kolom FK baru
+  nullable di `invoice_refunds`, yang saat ini hanya terikat ke `customer_id`).
 - Chip "↑ Disbursement — {tanggal}" + klik scroll+flash untuk baris Disbursement Bank Fee di Ledger (pola refund
   Bank Fee sudah ada, tinggal disalin — lihat §6 Report).
-- **Document Archive** (24 Nov 2026, user request, SUDAH DITES load/list; upload/delete masih BELUM DITES): card
-  ke-4 baru di Document Tools, sejajar Signature/Letterhead Library/Document Editor — "Document Editor minus
-  editing": upload **file jenis APAPUN** (direvisi 24 Nov 2026 dari JPG/PNG/PDF saja → user minta "support semuanya,
-  seperti docx dan lain-lain") langsung disimpan apa adanya (TANPA kanvas Fabric.js, blocks, deskew, atau recombine
-  FPDF), tanpa whitelist ekstensi, maks 50 MB. Field sama seperti Document Editor (Document Name, Date, Activity
-  Title — pakai datalist `sigActivityOptions` yang sama). Tabel baru `archived_documents`
-  (`migration_archived_documents.sql`, **jalankan dulu**), storage
-  `storage/company_activity/{y}/{m}/{slug}/archived_documents/{file}`. List+Delete saja (pola sama Letterhead v1) +
-  Download (stream file asli, Content-Type fallback `application/octet-stream` utk ekstensi yang tidak dikenal).
-  File baru: `ajax/upload_archived_document.php`, `ajax/list_archived_documents.php`,
-  `ajax/delete_archived_document.php`, `ajax/download_archived_document.php`. Delete pakai `_require_reverify.php`
-  (`aos_require_recent_reverify()`, dikonfirmasi cocok persis). Delete pindahkan file ke
-  `storage/recycle/archived_documents/` lalu bersihkan folder asli yang jadi kosong (pola sama Signature/Letterhead).
-
-- **Disbursement — Additional Documents** (24 Nov 2026, user request, BELUM DITES): form Disbursement sekarang bisa
-  attach dokumen tambahan (invoice, PO, dll) selain slip transfer — 0 atau lebih file, beda dari slip (yang tetap
-  cuma 1 file, tanpa OCR engine). Tabel baru `disbursement_additional_documents` (id, transaction_id, document_path,
-  original_name, created_at) — **jalankan `migration_disbursement_additional_documents.sql` dulu**. Tanpa FK ke
-  `transactions`, pola sama seperti `refund_bank_fees`/`disbursement_bank_fees`. Disimpan di folder BARU yang
-  di-generate di dalam `.../disbursement/`, namanya = nama file slip transfer yang sudah ada TANPA ekstensi (variabel
-  `$baseName` yang sudah ada di `create_disbursement.php`, mis. slip `pembelian_kardus_20260920.pdf` →
-  folder `.../disbursement/pembelian_kardus_20260920/`), file di dalamnya dinamai `<slug>_<n>.<ext>` berurutan.
-  Validasi file sama persis dengan slip (PDF/JPG/PNG/WEBP, 1 byte–20 MB per file), tidak ada batas jumlah file
-  (keputusan user). POST field `additional_documents[]` (multipart array, optional). Insert ke DB dalam satu
-  transaction yang sama dengan insert `transactions`/`transaction_disbursements`; rollback juga hapus semua file
-  tambahan yang sempat ter-upload (bukan cuma slip). Frontend: input `<input type="file" multiple>` baru
-  (`capAdditionalDocsInput`) di bawah input slip, append-only (tiap pilih file nambah ke array `capAdditionalFiles`,
-  tidak mengganti), preview nama file di `capAdditionalDocsList`, direset di `resetCaptureForm()`.
-  **Melihatnya di Report/Ledger** (24 Nov 2026, BELUM DITES): klik Description pada baris Disbursement tetap lewat
-  `ajax/view_proof.php?source=disbursement&ref_id=...` (frontend `dashboard_content.php` TIDAK berubah). Endpoint ini
-  sekarang cek dulu apakah `disbursement_additional_documents` punya baris untuk `ref_id` itu — kalau ADA, balas
-  halaman HTML kecil berisi link (slip + tiap dokumen tambahan, masing-masing `target="_blank"`) alih-alih langsung
-  stream file; tiap link menunjuk endpoint yang sama dengan param baru `doc` (`doc=slip` utk transfer slip,
-  `doc=<id>` utk satu baris `disbursement_additional_documents`). Kalau TIDAK ada dokumen tambahan, perilaku lama
-  (langsung stream slip) tidak berubah sama sekali — sumber lain (`refund`, `invoice_payment`,
-  `invoice_payment_credit`) juga tidak tersentuh oleh perubahan ini.
+- "Gabung jadi 1 PDF" untuk Send via WhatsApp (dokumen logistic campuran PDF/Word/gambar) — butuh LibreOffice
+  (docx→PDF) + library merge PDF, belum dikonfirmasi tersedia di server produksi; `ZipArchive` sendiri juga belum
+  dipastikan aktif di server produksi.
 
 Perlu konfirmasi keputusan:
 - Invoice numbering `sequence_number` lanjut per customer lintas bulan (bukan reset bulanan). Kalau ternyata tidak,

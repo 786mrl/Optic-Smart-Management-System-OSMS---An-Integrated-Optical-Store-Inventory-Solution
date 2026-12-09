@@ -39,12 +39,26 @@
 
     <details class="card rpt-collapsible">
       <summary class="empty-title" style="text-align:left; cursor:pointer;">Ledger</summary>
+
+      <!-- Ledger view filter (client-side only, 9 Des 2026): no new toolbar
+           row — each relevant <th> below is itself clickable and opens a
+           fly-out popover anchored under it (see rptHeadPopover + the
+           th[data-rpt-filter-col] click handler). Date gets a range+sort
+           popover; Type/Account/Category/Notes each get a checklist popover
+           built from that column's distinct values in the current ledger.
+           Nothing here touches the server — it only reorders/hides rows
+           already in window._rptLastLedger (see prepareLedgerView() below). -->
       <div class="table-wrapper">
         <table class="table" id="rptLedgerTable">
           <thead>
             <tr>
-              <th>Date</th><th>Type</th><th>Account</th><th>Description</th><th>Category</th>
-              <th>Amount (IDR)</th><th>Running Balance</th><th>Notes</th>
+              <th class="rpt-th-filter" data-rpt-filter-col="date">Date <span class="rpt-th-caret">▾</span></th>
+              <th class="rpt-th-filter" data-rpt-filter-col="type">Type <span class="rpt-th-caret">▾</span></th>
+              <th class="rpt-th-filter" data-rpt-filter-col="account">Account <span class="rpt-th-caret">▾</span></th>
+              <th>Description</th>
+              <th class="rpt-th-filter" data-rpt-filter-col="category">Category <span class="rpt-th-caret">▾</span></th>
+              <th>Amount (IDR)</th><th>Running Balance</th>
+              <th class="rpt-th-filter" data-rpt-filter-col="notes">Notes <span class="rpt-th-caret">▾</span></th>
             </tr>
           </thead>
           <tbody id="rptLedgerBody">
@@ -52,6 +66,29 @@
           </tbody>
           <tfoot id="rptLedgerFoot"></tfoot>
         </table>
+      </div>
+
+      <!-- Single shared fly window, centered on screen (modal-style, not
+           anchored under the header — user asked for a fixed center
+           position, not "wherever"), repopulated with whichever column's
+           content was clicked (date range+sort, or a checklist) — one
+           element reused for all 5 columns rather than 5 separate modals. -->
+      <div id="rptHeadPopoverBackdrop" class="rpt-head-popover-backdrop hidden">
+        <div id="rptHeadPopover" class="rpt-head-popover">
+          <div id="rptHeadPopoverTitle" class="rpt-head-popover-title"></div>
+          <div id="rptHeadPopoverBody"></div>
+          <div class="rpt-head-popover-actions">
+            <!-- Only shown for the 4 checklist columns (Type/Account/
+                 Category/Notes) — hidden for Date, which has no checklist.
+                 Label itself swaps between "Select All" / "Unselect All"
+                 depending on current checkbox state, see
+                 updatePopoverToggleAllLabel(). -->
+            <button type="button" class="btn btn-secondary hidden" id="rptHeadPopoverToggleAll"></button>
+            <span style="flex:1 1 auto;"></span>
+            <button type="button" class="btn btn-secondary" id="rptHeadPopoverClear">Clear</button>
+            <button type="button" class="btn btn-primary" id="rptHeadPopoverApply">Apply</button>
+          </div>
+        </div>
       </div>
     </details>
 
@@ -149,6 +186,37 @@
   #rptLedgerTable .rpt-ledger-grouped-start td { border-top:1px dashed var(--border,#333); }
   #rptLedgerTable .rpt-ledger-grouped-cont td { border-top:none; }
   .rpt-ledger-note { font-size:12px; opacity:.8; font-style:italic; }
+
+  /* Ledger header filter (client-side only, 9 Des 2026) — a <th> you can
+     click to open rptHeadPopover under it. .rpt-th-active marks a column
+     whose filter currently hides/reorders something, so it's visible at a
+     glance which columns are filtered without opening every popover. */
+  .rpt-th-filter { cursor:pointer; user-select:none; white-space:nowrap; }
+  .rpt-th-filter:hover { background:var(--surface-2,#1a1a1a); }
+  .rpt-th-caret { font-size:10px; opacity:.6; margin-left:2px; }
+  .rpt-th-filter.rpt-th-active { color:var(--success,#2ecc71); }
+  .rpt-th-filter.rpt-th-active .rpt-th-caret { opacity:1; }
+
+  /* Fly window is centered on screen, not anchored to the clicked <th>
+     (user request, 9 Des 2026) — same fixed-overlay + flex-center pattern
+     as the existing .modal-overlay>.modal component (see theme.css), kept
+     as its own rpt-* class only because it needs the narrower width/no-dim
+     look of a small filter popup rather than a full modal. */
+  .rpt-head-popover-backdrop {
+    position:fixed; inset:0; z-index:100; background:rgba(0,0,0,.45);
+    display:flex; align-items:center; justify-content:center;
+  }
+  .rpt-head-popover-backdrop.hidden { display:none; }
+  .rpt-head-popover {
+    min-width:240px; max-width:320px; width:90%;
+    background:var(--surface-2,#1a1a1a); border:1px solid var(--border,#333);
+    border-radius:8px; box-shadow:0 10px 30px rgba(0,0,0,.5); padding:14px;
+  }
+  .rpt-head-popover-title { font-weight:600; margin-bottom:10px; }
+  .rpt-head-popover-list { max-height:240px; overflow-y:auto; display:flex; flex-direction:column; gap:4px; }
+  .rpt-head-popover-list label { display:flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; }
+  .rpt-head-popover-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:10px; }
+  .rpt-head-popover .form-group { margin-bottom:8px; }
   /* Description column's second line — the transaction's own free-text note. */
   .rpt-desc-note { font-size:12px; opacity:.7; }
   /* Description label opens its proof file in a new tab when the row has one
@@ -390,9 +458,228 @@
       });
     }
     renderReceivables(data.receivables);
-    renderLedger(data.ledger);
-    window._rptLastLedger = data.ledger; // used by CSV export
+    window._rptLastLedger = data.ledger; // used by CSV export (raw server order, untouched)
+    prepareLedgerView(data.ledger);
   }
+
+  // ---- Ledger view filter/sort (client-side only, 9 Des 2026) ----
+  // The server's data.ledger always arrives oldest -> newest (ASC) and that
+  // is the ONLY order in which running balance may be accumulated (each
+  // row's balance depends on every row before it). So running balance is
+  // computed exactly once here, stamped onto each row as row._runningBalance,
+  // using a shallow copy so the original window._rptLastLedger (used by CSV
+  // export) and the array `data.ledger` itself are never mutated. Every
+  // filter/sort/re-render after this point only changes which rows are
+  // shown and in what order — never recomputes the balance.
+  var ledgerWithBalance = [];
+
+  function prepareLedgerView(ledger) {
+    var running = 0;
+    ledgerWithBalance = ledger.map(function (row) {
+      running += row.type === 'inflow' ? row.amount : -row.amount;
+      var copy = {};
+      for (var k in row) if (Object.prototype.hasOwnProperty.call(row, k)) copy[k] = row[k];
+      copy._runningBalance = running;
+      return copy;
+    });
+    // Drop checklist state for values that no longer exist in this load
+    // (e.g. after a new date-range Apply from the Filter card changes which
+    // categories/accounts exist at all) so a stale, invisible filter can't
+    // silently keep hiding rows.
+    ['type', 'account', 'category', 'notes'].forEach(function (col) {
+      var values = distinctColumnValues(col, ledgerWithBalance);
+      Object.keys(ledgerColumnState[col]).forEach(function (v) {
+        if (values.indexOf(v) === -1) delete ledgerColumnState[col][v];
+      });
+    });
+    applyLedgerView();
+  }
+
+  // Per-column filter/sort state, read by applyLedgerView() on every render.
+  // date: {from, to, sort} — sort is 'asc' (default, matches server order)
+  // or 'desc'. type/account/category/notes: a set of EXCLUDED values (a
+  // value present as a key with true means "hide rows with this value").
+  // Excluded-set (rather than included-set) means a brand-new value that
+  // shows up after a reload is visible by default, not hidden.
+  var ledgerColumnState = {
+    date: { from: '', to: '', sort: 'asc' },
+    type: {}, account: {}, category: {}, notes: {}
+  };
+
+  function columnValueOf(col, row) {
+    if (col === 'type') return row.type === 'inflow' ? 'INFLOW' : 'OUTFLOW';
+    if (col === 'account') return row.bank ? (row.bank + (row.account_no ? ' \u00b7 ' + row.account_no : '')) : '\u2014';
+    if (col === 'category') return row.category || '\u2014';
+    if (col === 'notes') return row.ledger_note || '\u2014';
+    return '';
+  }
+
+  function distinctColumnValues(col, ledger) {
+    var out = [];
+    ledger.forEach(function (r) {
+      var v = columnValueOf(col, r);
+      if (out.indexOf(v) === -1) out.push(v);
+    });
+    return out;
+  }
+
+  function applyLedgerView() {
+    var d = ledgerColumnState.date;
+    var rows = ledgerWithBalance.filter(function (r) {
+      if (d.from && r.date < d.from) return false;
+      if (d.to && r.date > d.to) return false;
+      if (ledgerColumnState.type[columnValueOf('type', r)]) return false;
+      if (ledgerColumnState.account[columnValueOf('account', r)]) return false;
+      if (ledgerColumnState.category[columnValueOf('category', r)]) return false;
+      if (ledgerColumnState.notes[columnValueOf('notes', r)]) return false;
+      return true;
+    });
+
+    // Sorting is purely a DISPLAY order here — row._runningBalance was
+    // already fixed in prepareLedgerView() from the server's true ASC order,
+    // so reversing the display never recomputes or re-accumulates it.
+    if (d.sort === 'desc') rows = rows.slice().reverse();
+
+    renderLedger(rows);
+    updateFilterHeaderHighlight();
+  }
+
+  // Marks a <th> with rpt-th-active when its column currently hides rows or
+  // (for Date) has a non-default range/sort, so it's visible at a glance
+  // which columns are filtered without opening every popover.
+  function updateFilterHeaderHighlight() {
+    var d = ledgerColumnState.date;
+    setThActive('date', !!(d.from || d.to || d.sort !== 'asc'));
+    ['type', 'account', 'category', 'notes'].forEach(function (col) {
+      setThActive(col, Object.keys(ledgerColumnState[col]).some(function (k) { return ledgerColumnState[col][k]; }));
+    });
+  }
+  function setThActive(col, active) {
+    var th = document.querySelector('th[data-rpt-filter-col="' + col + '"]');
+    if (th) th.classList.toggle('rpt-th-active', active);
+  }
+
+  // ---- Header fly window (one shared element, centered on screen via
+  // .rpt-head-popover-backdrop, repopulated per column on click — see the
+  // <th data-rpt-filter-col> markup above). Always dead-center regardless
+  // of which header was clicked or any horizontal table scroll (user
+  // request, 9 Des 2026 — explicitly NOT anchored under the header). ----
+  var popoverBackdropEl = document.getElementById('rptHeadPopoverBackdrop');
+  var popoverTitleEl = document.getElementById('rptHeadPopoverTitle');
+  var popoverBodyEl = document.getElementById('rptHeadPopoverBody');
+  var popoverToggleAllEl = document.getElementById('rptHeadPopoverToggleAll');
+  var popoverCol = null; // which column the open popover currently belongs to
+
+  var columnTitles = { date: 'Date', type: 'Type', account: 'Account', category: 'Category', notes: 'Notes' };
+
+  function openPopoverFor(col) {
+    popoverCol = col;
+    popoverTitleEl.textContent = 'Filter: ' + columnTitles[col];
+    popoverBodyEl.innerHTML = col === 'date' ? dateFilterPopoverHtml() : checklistPopoverHtml(col);
+    popoverBackdropEl.classList.remove('hidden');
+    // Toggle-all button only makes sense for the 4 checklist columns —
+    // Date's popover has no checkbox list, so no state to flip.
+    popoverToggleAllEl.classList.toggle('hidden', col === 'date');
+    if (col !== 'date') updatePopoverToggleAllLabel();
+  }
+  function closePopover() {
+    popoverBackdropEl.classList.add('hidden');
+    popoverCol = null;
+  }
+
+  // The single Select All / Unselect All button swaps its own label instead
+  // of being two separate buttons (user request, 9 Des 2026): if every
+  // checkbox is currently checked, clicking it should uncheck them all, so
+  // the label reads "Unselect All"; otherwise (at least one is unchecked —
+  // including all-unchecked) it reads "Select All" and checks them all.
+  function updatePopoverToggleAllLabel() {
+    var boxes = popoverBodyEl.querySelectorAll('input[type="checkbox"]');
+    var allChecked = boxes.length > 0 && Array.prototype.every.call(boxes, function (cb) { return cb.checked; });
+    popoverToggleAllEl.textContent = allChecked ? 'Unselect All' : 'Select All';
+  }
+
+  function dateFilterPopoverHtml() {
+    var d = ledgerColumnState.date;
+    return '' +
+      '<div class="form-group"><div class="label">From</div>' +
+      '<input type="date" class="input" id="rptPopDateFrom" value="' + escapeHtml(d.from) + '"></div>' +
+      '<div class="form-group"><div class="label">To</div>' +
+      '<input type="date" class="input" id="rptPopDateTo" value="' + escapeHtml(d.to) + '"></div>' +
+      '<div class="form-group"><div class="label">Sort</div>' +
+      '<select class="select" id="rptPopDateSort">' +
+      '<option value="asc"' + (d.sort === 'asc' ? ' selected' : '') + '>Oldest first</option>' +
+      '<option value="desc"' + (d.sort === 'desc' ? ' selected' : '') + '>Newest first</option>' +
+      '</select></div>';
+  }
+
+  // Checklist: every distinct value currently in the ledger, checked = shown
+  // (i.e. NOT in the excluded set ledgerColumnState[col]).
+  function checklistPopoverHtml(col) {
+    var values = distinctColumnValues(col, ledgerWithBalance);
+    var state = ledgerColumnState[col];
+    if (!values.length) return '<div class="empty-sub">No values to filter.</div>';
+    return '<div class="rpt-head-popover-list">' + values.map(function (v, i) {
+      var checked = state[v] ? '' : ' checked';
+      return '<label><input type="checkbox" data-pop-value="' + i + '"' + checked + '> ' + escapeHtml(v) + '</label>';
+    }).join('') + '</div><input type="hidden" id="rptPopValues" value=\'' + escapeHtml(JSON.stringify(values)) + '\'>';
+  }
+
+  document.querySelectorAll('th[data-rpt-filter-col]').forEach(function (th) {
+    th.addEventListener('click', function (e) {
+      var col = th.getAttribute('data-rpt-filter-col');
+      openPopoverFor(col);
+      e.stopPropagation();
+    });
+  });
+
+  // Click the dimmed backdrop itself (not the popover box) to close —
+  // same convention as the existing #rptCreditDetailOverlay modal.
+  popoverBackdropEl.addEventListener('click', function (e) {
+    if (e.target === popoverBackdropEl) closePopover();
+  });
+
+  // Checking/unchecking any single box can flip whether "all" are checked,
+  // so the toggle-all label needs to stay in sync with manual clicks too,
+  // not just with its own button.
+  popoverBodyEl.addEventListener('change', function (e) {
+    if (e.target.matches('input[type="checkbox"]')) updatePopoverToggleAllLabel();
+  });
+
+  popoverToggleAllEl.addEventListener('click', function () {
+    var boxes = popoverBodyEl.querySelectorAll('input[type="checkbox"]');
+    var allChecked = boxes.length > 0 && Array.prototype.every.call(boxes, function (cb) { return cb.checked; });
+    var nextChecked = !allChecked; // "Unselect All" label means they're all checked now -> uncheck; otherwise check all
+    boxes.forEach(function (cb) { cb.checked = nextChecked; });
+    updatePopoverToggleAllLabel();
+  });
+
+  document.getElementById('rptHeadPopoverApply').addEventListener('click', function () {
+    if (!popoverCol) return;
+    if (popoverCol === 'date') {
+      ledgerColumnState.date.from = document.getElementById('rptPopDateFrom').value;
+      ledgerColumnState.date.to = document.getElementById('rptPopDateTo').value;
+      ledgerColumnState.date.sort = document.getElementById('rptPopDateSort').value;
+    } else {
+      var valuesEl = document.getElementById('rptPopValues');
+      var values = valuesEl ? JSON.parse(valuesEl.value) : [];
+      var state = {};
+      popoverBodyEl.querySelectorAll('input[type="checkbox"]').forEach(function (cb) {
+        var v = values[Number(cb.getAttribute('data-pop-value'))];
+        if (!cb.checked) state[v] = true; // unchecked = excluded
+      });
+      ledgerColumnState[popoverCol] = state;
+    }
+    closePopover();
+    applyLedgerView();
+  });
+
+  document.getElementById('rptHeadPopoverClear').addEventListener('click', function () {
+    if (!popoverCol) return;
+    if (popoverCol === 'date') ledgerColumnState.date = { from: '', to: '', sort: 'asc' };
+    else ledgerColumnState[popoverCol] = {};
+    closePopover();
+    applyLedgerView();
+  });
 
   function renderCardsInto(elId, cards) {
     var grid = document.getElementById(elId);
@@ -532,10 +819,13 @@
         ledgerDisbursementRows[r.ref_id] = r;
       }
     });
-    var running = 0;
     var prevGroupId = null;
     tbody.innerHTML = ledger.map(function (row) {
-      running += row.type === 'inflow' ? row.amount : -row.amount;
+      // row._runningBalance was computed once in prepareLedgerView(), in the
+      // server's true oldest->newest order — NEVER recompute it here, since
+      // this function may now be called with a filtered and/or
+      // newest-first-sorted subset (see applyLedgerView()).
+      var running = row._runningBalance;
       var acctLabel = row.bank ? (row.bank + (row.account_no ? ' · ' + row.account_no : '')) : '—';
       var badge = row.type === 'inflow'
         ? '<span class="badge badge-success">INFLOW</span>'
@@ -659,9 +949,17 @@
         '</tr>';
     }).join('');
 
-    // running now holds the final balance, which equals the net total (sum
-    // of all signed amounts) since balance always starts at 0.
-    var totalCell = '<span class="' + (running < 0 ? 'rpt-amt-out' : 'rpt-amt-in') + '">' + fmtIDRParen(running) + '</span>';
+    // Total row: net sum of the rows CURRENTLY SHOWN (not the server's full
+    // final balance) — once Type/Account/Category/Notes chips or the view's
+    // own date range hide rows, "the final running balance" stops meaning
+    // anything to the user; what they expect here is the net of what's on
+    // screen. This is independent of row._runningBalance, which stays fixed
+    // to the server's true ASC order for the Running Balance COLUMN above.
+    var shownNet = ledger.reduce(function (sum, row) {
+      var amt = row.ledger_note ? (row.display_amount || 0) : row.amount;
+      return sum + (row.type === 'inflow' ? amt : -amt);
+    }, 0);
+    var totalCell = '<span class="' + (shownNet < 0 ? 'rpt-amt-out' : 'rpt-amt-in') + '">' + fmtIDRParen(shownNet) + '</span>';
     tfoot.innerHTML = '<tr class="rpt-ledger-total-row">' +
       '<td colspan="5" style="text-align:right; font-weight:600;">Total</td>' +
       '<td>' + totalCell + '</td>' +
