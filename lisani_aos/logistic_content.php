@@ -763,29 +763,47 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
      in the Documents card (not by the Select checkbox, which only toggles
      selection and is independent of this). Shows the doc's info and the
      Open/Update/Delete actions, which used to sit inline on the row
-     itself. -->
+     itself.
+
+     Double-clicking anywhere in #logDocDetailFields flips ALL THREE fields
+     (Name/Type/Date) from locked/disabled to editable at once, and swaps
+     the Close button for Save (see btnLogDocDetailClose /
+     btnLogDocDetailSave below, and the JS that toggles which one is
+     visible). Saving is reverify-gated the same as Update/Delete — see
+     ajax/edit_logistic_document.php. Type is a <select> and Date an
+     <input type=date> even while "disabled" so no extra markup swap is
+     needed when unlocking; the disabled attribute alone keeps them locked
+     for display. -->
 <div class="modal-overlay" id="logDocDetailOverlay" style="display:none;">
   <div class="modal">
     <div class="modal-header"><div class="modal-title">Document</div></div>
     <div class="modal-body">
-      <div class="form-group">
-        <div class="label">Name</div>
-        <input type="text" class="input" id="logDocDetailName" disabled>
+      <div id="logDocDetailFields" title="Double-click to edit">
+        <div class="form-group">
+          <div class="label">Name</div>
+          <input type="text" class="input input-uppercase" id="logDocDetailName" disabled>
+        </div>
+        <div class="form-group">
+          <div class="label">Type</div>
+          <select class="select" id="logDocDetailType" disabled>
+            <option value="shipper">Shipper</option>
+            <option value="custom">Custom</option>
+            <option value="consignee">Consignee</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <div class="label">Date</div>
+          <input type="date" class="input" id="logDocDetailDate" disabled>
+        </div>
       </div>
-      <div class="form-group">
-        <div class="label">Type</div>
-        <input type="text" class="input" id="logDocDetailType" disabled>
-      </div>
-      <div class="form-group">
-        <div class="label">Date</div>
-        <input type="text" class="input" id="logDocDetailDate" disabled>
-      </div>
+      <div class="empty-sub" id="logDocDetailMsg" style="display:none;"></div>
     </div>
     <div class="modal-footer" style="flex-wrap:wrap;">
       <button type="button" class="btn btn-danger" id="btnLogDocDetailDelete">Delete</button>
       <button type="button" class="btn btn-secondary" id="btnLogDocDetailUpdate">Update</button>
       <button type="button" class="btn btn-secondary" id="btnLogDocDetailOpen">Open</button>
       <button type="button" class="btn btn-secondary" id="btnLogDocDetailClose">Close</button>
+      <button type="button" class="btn btn-primary" id="btnLogDocDetailSave" style="display:none;">Save</button>
     </div>
   </div>
 </div>
@@ -920,7 +938,6 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
         <input type="file" class="input" id="logAddDocFile">
       </div>
       <div class="empty-sub" id="logAddDocMsg" style="display:none;"></div>
-      <div id="logAddDocUploadedList" style="margin-top:var(--space-3); display:flex; flex-direction:column; gap:var(--space-2);"></div>
     </div>
     <div class="modal-footer">
       <button type="button" class="btn btn-secondary" id="btnLogAddDocClose">Close</button>
@@ -2428,36 +2445,11 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
   var logAddDocDate         = document.getElementById('logAddDocDate');
   var logAddDocFile         = document.getElementById('logAddDocFile');
   var logAddDocMsg          = document.getElementById('logAddDocMsg');
-  var logAddDocUploadedList = document.getElementById('logAddDocUploadedList');
   var addDocActivityId      = null; // activity_id of the logistic row currently open in this modal
 
-  function renderAddDocUploadedList(docs) {
-    logAddDocUploadedList.innerHTML = '';
-    docs.forEach(function (d) {
-      var row = document.createElement('div');
-      row.className = 'accordion-row';
-      row.style.cssText = 'background:var(--bg-surface); border-radius:var(--radius-sm); padding:var(--space-2) var(--space-3); display:flex; justify-content:space-between; gap:var(--space-2);';
-
-      var left = document.createElement('span');
-      left.textContent = '[' + d.document_type + '] ' + d.document_name;
-
-      var right = document.createElement('span');
-      right.style.color = 'var(--text-muted)';
-      right.textContent = d.document_date || '';
-
-      row.appendChild(left);
-      row.appendChild(right);
-      logAddDocUploadedList.appendChild(row);
-    });
-  }
-
-  function loadAddDocUploadedList() {
-    if (!addDocActivityId) { logAddDocUploadedList.innerHTML = ''; return; }
-    fetch('ajax/list_logistic_documents.php?activity_id=' + addDocActivityId)
-      .then(function (r) { return r.json(); })
-      .then(function (res) { if (res.ok) renderAddDocUploadedList(res.data); })
-      .catch(function (e) { console.error(e); });
-  }
+  // Note: this modal intentionally shows ONLY the upload form — it used to
+  // also list already-uploaded documents below the form, but that list was
+  // removed (the Documents card in logDetailOverlay already shows them).
 
   function openAddDocument(row) {
     addDocActivityId = row.activity_id;
@@ -2467,7 +2459,6 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     logAddDocDate.value = '';
     logAddDocFile.value = '';
     logAddDocMsg.style.display = 'none';
-    loadAddDocUploadedList();
     show(logAddDocOverlay);
   }
 
@@ -2512,7 +2503,12 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
           logAddDocMsg.style.color = 'var(--success)';
           logAddDocMsg.style.display = 'block';
 
-          loadAddDocUploadedList();
+          // Refresh the Documents card behind this modal so the newly
+          // uploaded file shows up there without needing to close/reopen
+          // the detail fly window.
+          if (currentDetailRow && currentDetailRow.activity_id === addDocActivityId) {
+            loadLogDetailDocuments(addDocActivityId);
+          }
 
           logAddDocType.value = 'shipper';
           logAddDocName.value = '';
@@ -2992,6 +2988,8 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
           submitDeleteLogisticDocument(pendingLogisticRow);
         } else if (pendingLogisticAction === 'updateDoc') {
           openUpdateLogisticDocument(pendingLogisticRow);
+        } else if (pendingLogisticAction === 'editDoc') {
+          submitEditLogisticDocument(pendingLogisticRow);
         }
       })
       .catch(function () {
@@ -3256,45 +3254,131 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
 
   // --- Document Detail fly window (opened by clicking a row's name/date) ---
   var logDocDetailOverlay = document.getElementById('logDocDetailOverlay');
+  var logDocDetailFields  = document.getElementById('logDocDetailFields');
   var logDocDetailName    = document.getElementById('logDocDetailName');
   var logDocDetailType    = document.getElementById('logDocDetailType');
   var logDocDetailDate    = document.getElementById('logDocDetailDate');
+  var logDocDetailMsg     = document.getElementById('logDocDetailMsg');
+  var btnLogDocDetailClose  = document.getElementById('btnLogDocDetailClose');
+  var btnLogDocDetailSave   = document.getElementById('btnLogDocDetailSave');
+  var btnLogDocDetailDelete = document.getElementById('btnLogDocDetailDelete');
+  var btnLogDocDetailUpdate = document.getElementById('btnLogDocDetailUpdate');
+  var btnLogDocDetailOpen   = document.getElementById('btnLogDocDetailOpen');
   var currentDocDetail    = null; // the document row this fly window is showing
+  var logDocDetailEditing = false; // whether Name/Type/Date are currently unlocked for editing
 
-  var logDocTypeLabels = { shipper: 'Shipper', custom: 'Custom', consignee: 'Consignee' };
+  function logDocDetailSetEditing(editing) {
+    logDocDetailEditing = editing;
+    logDocDetailName.disabled = !editing;
+    logDocDetailType.disabled = !editing;
+    logDocDetailDate.disabled = !editing;
+    // Close/Delete/Update/Open are for the locked, read-only view; Save
+    // only appears once unlocked via double-click. Hiding the other
+    // actions while editing avoids e.g. triggering Delete on a document
+    // whose fields are mid-edit.
+    btnLogDocDetailClose.style.display  = editing ? 'none' : '';
+    btnLogDocDetailDelete.style.display = editing ? 'none' : '';
+    btnLogDocDetailUpdate.style.display = editing ? 'none' : '';
+    btnLogDocDetailOpen.style.display   = editing ? 'none' : '';
+    btnLogDocDetailSave.style.display   = editing ? '' : 'none';
+    logDocDetailMsg.style.display = 'none';
+  }
 
   function openLogDocDetail(d) {
     currentDocDetail = d;
     logDocDetailName.value = d.document_name;
-    logDocDetailType.value = logDocTypeLabels[d.document_type] || d.document_type;
-    logDocDetailDate.value = d.document_date || '\u2014';
+    logDocDetailType.value = d.document_type;
+    logDocDetailDate.value = d.document_date || '';
+    logDocDetailSetEditing(false);
     show(logDocDetailOverlay);
   }
 
-  document.getElementById('btnLogDocDetailClose').addEventListener('click', function () {
+  // Double-click anywhere in the fields block unlocks all three fields at
+  // once (see comment on #logDocDetailFields above).
+  logDocDetailFields.addEventListener('dblclick', function () {
+    if (!currentDocDetail || logDocDetailEditing) return;
+    logDocDetailSetEditing(true);
+  });
+
+  btnLogDocDetailClose.addEventListener('click', function () {
     hide(logDocDetailOverlay);
     currentDocDetail = null;
   });
   logDocDetailOverlay.addEventListener('click', function (e) {
-    if (e.target === logDocDetailOverlay) { hide(logDocDetailOverlay); currentDocDetail = null; }
+    if (e.target === logDocDetailOverlay && !logDocDetailEditing) {
+      hide(logDocDetailOverlay);
+      currentDocDetail = null;
+    }
   });
 
-  document.getElementById('btnLogDocDetailOpen').addEventListener('click', function () {
+  btnLogDocDetailOpen.addEventListener('click', function () {
     if (!currentDocDetail) return;
     window.open('ajax/download_logistic_document.php?id=' + encodeURIComponent(currentDocDetail.id), '_blank');
   });
 
-  document.getElementById('btnLogDocDetailUpdate').addEventListener('click', function () {
+  btnLogDocDetailUpdate.addEventListener('click', function () {
     if (!currentDocDetail) return;
     hide(logDocDetailOverlay);
     openLogisticReverify('updateDoc', currentDocDetail);
   });
 
-  document.getElementById('btnLogDocDetailDelete').addEventListener('click', function () {
+  btnLogDocDetailDelete.addEventListener('click', function () {
     if (!currentDocDetail) return;
     hide(logDocDetailOverlay);
     openLogisticReverify('deleteDoc', currentDocDetail);
   });
+
+  // Save (after double-click-to-edit) is reverify-gated the same as
+  // Update/Delete — see ajax/edit_logistic_document.php and the
+  // 'editDoc' branch of openLogisticReverify's confirm handler.
+  btnLogDocDetailSave.addEventListener('click', function () {
+    if (!currentDocDetail) return;
+    if (!logDocDetailName.value.trim()) {
+      logDocDetailMsg.textContent = 'Document name is required.';
+      logDocDetailMsg.style.display = 'block';
+      return;
+    }
+    // Stash the edited values on the pending row so submitEditLogisticDocument
+    // (called after reverify succeeds) has them — the detail overlay itself
+    // gets hidden by openLogisticReverify's flow in the meantime.
+    currentDocDetail._editName = logDocDetailName.value.trim().toUpperCase();
+    currentDocDetail._editType = logDocDetailType.value;
+    currentDocDetail._editDate = logDocDetailDate.value;
+    openLogisticReverify('editDoc', currentDocDetail);
+  });
+
+  // --- Save edited Name/Type/Date (reverify-gated, ajax/edit_logistic_document.php) ---
+  // doc here carries _editName/_editType/_editDate stashed by
+  // btnLogDocDetailSave's click handler above.
+  function submitEditLogisticDocument(doc) {
+    fetch('ajax/edit_logistic_document.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        id: doc.id,
+        document_name: doc._editName,
+        document_type: doc._editType,
+        document_date: doc._editDate
+      }).toString()
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res.success === false) {
+          // Reverify window expired — ask again, same recovery path as
+          // the other document actions above.
+          openLogisticReverify('editDoc', doc);
+          return;
+        }
+        if (!res.ok) {
+          alert(res.message || 'Failed to save changes.');
+          return;
+        }
+        if (currentDetailRow) loadLogDetailDocuments(currentDetailRow.activity_id);
+      })
+      .catch(function () {
+        alert('Failed to reach the server.');
+      });
+  }
 
   // --- Delete Document (reverify-gated, ajax/delete_logistic_document.php) ---
   // pendingLogisticRow here is the DOCUMENT row ({id, document_type,

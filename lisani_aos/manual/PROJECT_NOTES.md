@@ -746,7 +746,19 @@ tetap `fmtIDR`; CSV tetap angka mentah + kolom Type). Belum ada: edit kategori t
   dikonfirmasi tersedia di server produksi; begitu juga `ZipArchive` sendiri belum dipastikan aktif
   (`bulk_download_logistic_documents.php` kasih pesan error jelas kalau class tidak ada, bukan fatal error polos).
   File baru: `ajax/delete_logistic_document.php`, `ajax/update_logistic_document.php`,
-  `ajax/download_logistic_document.php`, `ajax/bulk_download_logistic_documents.php`. Struktur
+  **Edit metadata via double-click (8 Des 2026, BELUM DITES)**: di dalam `logDocDetailOverlay`, field
+  Name/Type/Date tampil `disabled` secara default. **Double-click** di area field manapun (`#logDocDetailFields`)
+  membuka SEMUA 3 field sekaligus jadi editable (bukan per-field) dan menukar tombol footer Close/Delete/Update/Open
+  menjadi satu tombol **Save** (reverify-gated, action baru `'editDoc'`, endpoint `ajax/edit_logistic_document.php`
+  — update `document_type/document_name/document_date` saja, `file_path` TIDAK disentuh, dicek ulang uniqueness
+  nama per-activity sama seperti upload, dikecualikan id-nya sendiri). Klik luar overlay/tombol Close dinonaktifkan
+  selama mode editing supaya tidak batal tanpa sengaja.
+  **Modal "Add Document" (`logAddDocOverlay`) list dokumen lama DIHAPUS** — sebelumnya menampilkan daftar dokumen
+  yang sudah ada di bawah form upload (`renderAddDocUploadedList`/`loadAddDocUploadedList`, fetch ke
+  `list_logistic_documents.php`), sekarang modal ini cuma form upload saja. Card Documents di `logDetailOverlay`
+  tetap di-refresh otomatis setelah upload sukses (`loadLogDetailDocuments` dipanggil langsung, tidak lagi lewat
+  list di dalam modal).
+  File baru: `ajax/edit_logistic_document.php`. Struktur
   `logistic_documents` sudah dikonfirmasi via `DESCRIBE` (8 Des 2026) cocok dengan asumsi di atas: `id, activity_id,
   document_type enum('shipper','custom','consignee'), document_name varchar(150), document_date date NULL,
   file_path varchar(255), uploaded_by int NULL, uploaded_at datetime` — tidak ada kolom lain, tidak ada perubahan
