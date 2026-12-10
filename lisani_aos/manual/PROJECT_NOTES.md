@@ -779,6 +779,57 @@ Perlu konfirmasi keputusan:
   ekstensi Microsoft 2010); belum ada pengujian batas performa untuk dokumen sangat panjang/padat teks per halaman.
 
 ## Log terbaru
+- (10 Des 2026, BELUM DITES) Storage Cost — card ke-5 di `logDetailOverlay` (Logistic → List →
+  detail per produk), di bawah Transaction Details. Hanya muncul kalau `incoming_date` sudah
+  diisi. 3 jenis: None (aman) / Variable (ada aturan, lihat di bawah) / Fixed (placeholder,
+  belum dibangun — poin #3 user, ditunda). Kalau `incoming_date` ada tapi `cost_type` belum
+  dipilih sama sekali (NULL), card ini DAN push-card activity code di Logistic List dapat
+  animasi pulse (`.sc-needs-config`) sbg penanda wajib dikonfigurasi.
+  - DB baru (`sql/migration_storage_cost.sql`, BELUM DIJALANKAN user): `storage_cost_configs`
+    (1 baris per logistic_id: cost_type/storage_name/rate_amount/rate_unit/period_days/
+    fixed_amount) dan `storage_cost_period_overrides` (hanya override tanggal-mulai per
+    periode yang user edit manual — `batch_ref_id=0` utk batch "initial", dipakai movement id
+    utk batch defective). TIDAK ADA tabel batch tersendiri — batch "Initial Stock" (anchor di
+    incoming_date, qty = primary_qty) dan tiap "Defective Return" (satu batch per baris
+    `logistic_movements` type='in' stock_source='defective') semuanya DIDERIVE langsung dari
+    `logistics`+`logistic_movements`+`defective_stock_events` tiap kali dibaca
+    (`ajax/storage_cost_helper.php`), supaya tidak pernah stale. Sesuai keputusan user: defective
+    return = batch BARU terpisah dari batch initial (tidak digabung ke remaining yang sama),
+    cost rules-nya sama.
+  - Perhitungan per periode: qty tersisa (dalam KG internal = qty_primary_package × primary_unit_weight_kg,
+    dikonversi ke unit rate — kg/primary/secondary — hanya di langkah akhir) DI TANGGAL AWAL
+    periode itu × rate. Konsumsi (yang mengurangi remaining) direplay SEKALI maju sbg timeline
+    per bucket (normal: net out-in stock_source='normal'; defective: net out-in
+    stock_source='defective' + event `repaired_to_normal`), FIFO antar-batch dlm bucket yg sama
+    (batch terlama duluan dikuras). Periode berhenti saat remaining ≤ 0. Override tanggal mulai
+    1 periode otomatis menggeser periode-periode SESUDAHNYA (period N+1 selalu mulai dari akhir
+    periode N, kecuali N+1 sendiri juga punya override).
+  - Ganti kategori (misal Variable→None) setelah sudah ada data tersimpan → reverify password
+    (`aos_require_recent_reverify()`, pola sama Edit/Delete Logistic) lalu HAPUS semua
+    `storage_cost_period_overrides` utk logistic itu (`ajax/save_storage_cost_config.php`).
+    Pertama kali memilih kategori (cost_type masih NULL), atau edit rate/nama tanpa ganti
+    kategori → tidak perlu reverify.
+  - Endpoint baru: `ajax/get_storage_cost.php` (GET logistic_id, hitung & kembalikan semua
+    batch+periode), `ajax/save_storage_cost_config.php` (POST, simpan config + handle switch),
+    `ajax/update_storage_cost_period.php` (POST, override 1 tanggal periode, TANPA password —
+    cuma kalender tampilan, lihat poin #6 keputusan user), `ajax/list_storage_cost_status.php`
+    (GET tanpa param, map logistic_id→status utk glow di Logistic List, dipanggil bareng
+    `loadLogisticList()`; TIDAK mengubah `list_logistics.php` sama sekali).
+  - Edit Unit rate: KG / Primary unit / Secondary unit (konversi pakai `primary_unit_weight_kg`/
+    `secondary_unit_weight_kg` dari `logistics`, tidak ada field berat baru).
+  - Belum dikaitkan ke Disbursement (poin #6 user, ditunda sampai tampilan ini fix).
+  - Belum dites user. Perlu: jalankan `sql/migration_storage_cost.sql`, copy 5 file baru di
+    `ajax/`, lalu test end-to-end (pilih kategori → isi rate → cek angka periode → coba geser
+    tanggal 1 periode → cek kategori Fixed placeholder → coba switch kategori utk lihat reverify+wipe).
+  - Belum dibangun: Fixed amount per-periode breakdown (poin #3), kait ke Disbursement (poin #6).
+  - (tambahan sore 10 Des 2026) Tombol **Reset** (btn-danger, di bawah "Change Category" di
+    ketiga view None/Variable/Fixed) — beda dari Change Category: langsung mengembalikan
+    produk itu ke status belum-dikonfigurasi sama sekali (`cost_type` NULL lagi, baris
+    `storage_cost_configs` di-DELETE total, bukan cuma di-update), SELALU reverify-gated apa
+    pun kategori sekarang (`ajax/reset_storage_cost.php`, baru) — beda dari switch kategori di
+    `save_storage_cost_config.php` yang hanya gate kalau benar-benar pindah kategori. Ada
+    `confirm()` JS dulu sebelum request dikirim (selain password).
+
 - (10 Des 2026, Purchase DITES OK; Selling belum tervalidasi — belum ada data pembelian/penjualan asli utk
   dicek) Card ke-4 "Transaction Details" ditambahkan di fly window `logDetailOverlay` (Logistic → List), sejajar
   Activity Details/Logistic/Documents. Purchase sempat gagal ("Failed to load the purchase detail") karena

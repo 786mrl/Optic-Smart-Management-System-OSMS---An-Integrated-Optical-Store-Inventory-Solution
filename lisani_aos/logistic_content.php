@@ -470,6 +470,97 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     @media (max-width: 640px) {
       .log-detail-highlight { flex-direction: column; align-items: flex-start; gap: 2px; }
     }
+
+    /* ---- Storage Cost card (10 Dec 2026) ----
+       "Glow" pulse applied to: (a) the outer push-card in Logistic List,
+       (b) the Storage Cost group header itself -- both mean the same thing,
+       "incoming_date is set but no cost_type has been chosen yet". Applied
+       client-side from list_storage_cost_status.php's map, not server-
+       rendered, since the status can change without a full list reload. */
+    @keyframes scPulseGlow {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(224,168,86,0.45); }
+      50% { box-shadow: 0 0 0 6px rgba(224,168,86,0); }
+    }
+    .log-push-card.sc-needs-config {
+      animation: scPulseGlow 1.8s ease-in-out infinite;
+      border: 1px solid var(--warning, #e0a856);
+    }
+    .log-detail-collapsible.sc-needs-config > .log-detail-group-header {
+      animation: scPulseGlow 1.8s ease-in-out infinite;
+      border-radius: var(--radius-sm, 8px);
+    }
+    .log-detail-collapsible.sc-needs-config .log-detail-group-title::after {
+      content: ' • Needs setup';
+      color: var(--warning, #e0a856);
+      font-weight: 600;
+      text-transform: none;
+      letter-spacing: normal;
+    }
+
+    .sc-type-choice {
+      display: flex;
+      gap: var(--space-2);
+      flex-wrap: wrap;
+      margin-bottom: var(--space-3);
+    }
+    .sc-type-choice .btn { flex: 1 1 140px; }
+
+    .sc-batch-card {
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: var(--radius-sm, 8px);
+      padding: var(--space-3);
+      margin-bottom: var(--space-3);
+    }
+    .sc-batch-card:last-child { margin-bottom: 0; }
+    .sc-batch-title {
+      font-weight: 600;
+      color: var(--text-primary);
+      margin-bottom: var(--space-2);
+      display: flex;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+    .sc-period-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: var(--space-2);
+      padding: var(--space-2) 0;
+      border-bottom: 1px dashed rgba(255,255,255,0.06);
+      font-size: var(--text-sm);
+    }
+    .sc-period-row:last-child { border-bottom: none; }
+    .sc-period-left { min-width: 0; }
+    .sc-period-dates {
+      color: var(--text-muted);
+      font-size: var(--text-xs);
+      cursor: pointer;
+      text-decoration: underline dotted;
+    }
+    .sc-period-right { flex-shrink: 0; text-align: right; }
+    .sc-period-cost { font-weight: 600; }
+    .sc-batch-total {
+      display: flex;
+      justify-content: space-between;
+      font-weight: 700;
+      margin-top: var(--space-2);
+      padding-top: var(--space-2);
+      border-top: 1px solid rgba(255,255,255,0.1);
+    }
+    .sc-grand-total {
+      display: flex;
+      justify-content: space-between;
+      font-weight: 800;
+      font-size: var(--text-lg, 1.1rem);
+      margin-top: var(--space-3);
+      padding-top: var(--space-3);
+      border-top: 2px solid rgba(255,255,255,0.15);
+    }
+
+    @media (max-width: 640px) {
+      .sc-period-row { flex-wrap: wrap; }
+      .sc-period-right { text-align: left; flex-basis: 100%; }
+    }
   </style>
 
   <div class="tab-group" id="logTabGroup">
@@ -760,10 +851,44 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
           <div id="logDetailTransactionRows"></div>
         </div>
       </div>
+      <!-- 5th card: Storage Cost (10 Dec 2026). Hidden entirely (whole
+           .log-detail-group, see JS) unless the product has incoming_date
+           set. See PROJECT_NOTES.md for the full spec of the 3 cost types
+           and how periods/batches are derived. -->
+      <div class="log-detail-group log-detail-collapsible" id="logDetailStorageCostGroup" style="display:none;">
+        <div class="log-detail-group-header">
+          <span class="log-detail-group-title">Storage Cost</span>
+          <i class="ti ti-chevron-right log-detail-group-chevron"></i>
+        </div>
+        <div class="log-detail-group-body">
+          <div id="scContent"><div class="log-detail-doc-empty">Loading&hellip;</div></div>
+        </div>
+      </div>
     </div>
     <div class="modal-footer" style="flex-wrap:wrap;">
       <button type="button" class="btn btn-danger" id="btnLogDetailDelete">Delete</button>
       <button type="button" class="btn btn-secondary" id="btnLogDetailClose">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Storage Cost: edit one period's start date. Opened by clicking a
+     period's date range in the Storage Cost card. No password gate (display
+     calendar only, see update_storage_cost_period.php). -->
+<div class="modal-overlay" id="scPeriodDateOverlay" style="display:none;">
+  <div class="modal">
+    <div class="modal-header"><div class="modal-title">Edit Period Start Date</div></div>
+    <div class="modal-body">
+      <div class="empty-sub" style="margin-bottom:var(--space-2);">Changing this period's start date shifts every later period in this batch forward automatically.</div>
+      <div class="form-group">
+        <div class="label">Start Date</div>
+        <input type="date" class="input" id="scPeriodDateInput">
+      </div>
+      <div class="empty-sub" id="scPeriodDateError" style="display:none; color:var(--danger);"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" id="btnScPeriodDateCancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="btnScPeriodDateSave">Save</button>
     </div>
   </div>
 </div>
@@ -1548,6 +1673,7 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
       var card = document.createElement('div');
       card.className = 'log-push-card';
       card.setAttribute('tabindex', '0');
+      card.setAttribute('data-logistic-id', l.id);
 
       var main = document.createElement('div');
       main.className = 'log-push-card-main';
@@ -1572,6 +1698,7 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
 
       logPreviewList.appendChild(card);
     });
+    scApplyGlow();
   }
 
   // ---------- Logistic List detail fly window (logDetailOverlay) ----------
@@ -1824,6 +1951,18 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     logDetailTransactionRows.appendChild(profitRow);
 
     loadLogDetailDocuments(l.activity_id);
+
+    // Storage Cost card: hidden entirely unless incoming_date is set (see
+    // PROJECT_NOTES.md). logDetailStorageCostGroup/scContent defined below,
+    // in the Storage Cost section -- function declarations are hoisted so
+    // this call is safe regardless of source order.
+    if (l.incoming_date) {
+      logDetailStorageCostGroup.style.display = '';
+      loadStorageCost(l);
+    } else {
+      logDetailStorageCostGroup.style.display = 'none';
+      logDetailStorageCostGroup.classList.remove('sc-needs-config');
+    }
 
     show(logDetailOverlay);
   }
@@ -2111,6 +2250,7 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
   });
 
   function loadLogisticList() {
+    loadStorageCostStatusMap();
     fetch('ajax/list_logistics.php')
       .then(function (r) { return r.json(); })
       .then(function (res) {
@@ -3368,6 +3508,35 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
           openUpdateLogisticDocument(pendingLogisticRow);
         } else if (pendingLogisticAction === 'editDoc') {
           submitEditLogisticDocument(pendingLogisticRow);
+        } else if (pendingLogisticAction === 'saveStorageCost') {
+          // Resubmit the exact same storage-cost payload now that the 120s
+          // reverify window is fresh — see scSaveConfig()'s success:false
+          // branch above, which is what routed us here.
+          var scPayload = pendingLogisticRow;
+          fetch('ajax/save_storage_cost_config.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams(scPayload).toString()
+          })
+            .then(function (r) { return r.json(); })
+            .then(function (res2) {
+              if (!res2.ok) { alert(res2.message || 'Failed to save storage cost settings.'); return; }
+              if (currentDetailRow) loadStorageCost(currentDetailRow);
+            })
+            .catch(function () { alert('Connection error.'); });
+        } else if (pendingLogisticAction === 'resetStorageCost') {
+          var scResetPayload = pendingLogisticRow;
+          fetch('ajax/reset_storage_cost.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams(scResetPayload).toString()
+          })
+            .then(function (r) { return r.json(); })
+            .then(function (res2) {
+              if (!res2.ok) { alert(res2.message || 'Failed to reset storage cost.'); return; }
+              if (currentDetailRow) loadStorageCost(currentDetailRow);
+            })
+            .catch(function () { alert('Connection error.'); });
         }
       })
       .catch(function () {
@@ -4014,6 +4183,492 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     if (name === 'movements') loadLogisticMovements();
     if (name === 'create') loadActivityCodes(); // refresh has_logistic/existing_products in the dropdown
   });
+
+  // ---------- Storage Cost (10 Dec 2026) ----------
+  // Status map logistic_id -> 'unconfigured'|'none'|'variable'|'fixed',
+  // loaded once per Logistic List refresh so the outer push-cards can glow
+  // without opening every detail fly window. See list_storage_cost_status.php.
+  var scStatusMap = {};
+
+  function scApplyGlow() {
+    Array.prototype.forEach.call(logPreviewList.querySelectorAll('.log-push-card'), function (card) {
+      var id = card.getAttribute('data-logistic-id');
+      var needs = id && scStatusMap[id] === 'unconfigured';
+      card.classList.toggle('sc-needs-config', !!needs);
+    });
+  }
+
+  function loadStorageCostStatusMap() {
+    fetch('ajax/list_storage_cost_status.php', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res.ok) { scStatusMap = res.data || {}; scApplyGlow(); }
+      })
+      .catch(function () { /* non-critical, silently skip the glow this round */ });
+  }
+
+  // fmtIDR() in this file is redefined later (Movements section) to a
+  // simpler "Rp N" formatter without decimals — the Storage Cost card wants
+  // the fuller one already used by Purchase/Selling detail (with decimals
+  // when present), so it keeps its own local copy rather than depending on
+  // load order between the two same-named functions above.
+  function scFmtIDR(v) {
+    var n = parseFloat(v);
+    if (isNaN(n)) return '-';
+    var hasCents = Math.round(n * 100) % 100 !== 0;
+    return 'IDR ' + n.toLocaleString('en-US', { minimumFractionDigits: hasCents ? 2 : 0, maximumFractionDigits: 2 });
+  }
+
+  var scContent             = document.getElementById('scContent');
+  var logDetailStorageCostGroup = document.getElementById('logDetailStorageCostGroup');
+  var scCurrentLogisticId   = null;
+  var scCurrentData         = null; // last payload from get_storage_cost.php
+
+  var SC_RATE_UNIT_LABELS = { kg: 'per KG', primary: 'per Primary unit', secondary: 'per Secondary unit' };
+
+  function scRateUnitDisplay(unit, l) {
+    if (unit === 'primary') return l && l.primary_unit_label ? ('per ' + l.primary_unit_label) : 'per Primary unit';
+    if (unit === 'secondary') return l && l.secondary_unit_label ? ('per ' + l.secondary_unit_label) : 'per Secondary unit';
+    return 'per KG';
+  }
+
+  function scEl(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  // ---- Type choice (None / Variable / Fixed) ----
+  function scRenderTypeChoice(data, onPick) {
+    var wrap = scEl('div', 'sc-type-choice');
+    [['none', 'No Storage Cost'], ['variable', 'Variable (with rules)'], ['fixed', 'Fixed Amount']].forEach(function (pair) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn ' + (data.cost_type === pair[0] ? 'btn-primary' : 'btn-secondary');
+      btn.textContent = pair[1];
+      btn.addEventListener('click', function () { onPick(pair[0]); });
+      wrap.appendChild(btn);
+    });
+    return wrap;
+  }
+
+  function scSaveConfig(payload, onDone) {
+    fetch('ajax/save_storage_cost_config.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(payload).toString()
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res.success === false) {
+          // Re-verify window (120s) not met (or this is the first time this
+          // category is being switched away from existing data) — same
+          // recovery path as Edit/Delete Logistic: send the user through
+          // the password gate, then resubmit this exact payload.
+          openLogisticReverify('saveStorageCost', payload);
+          return;
+        }
+        onDone(res);
+      })
+      .catch(function () { onDone({ ok: false, message: 'Connection error.' }); });
+  }
+
+  // ---- Variable: settings form ----
+  function scRenderVariableForm(l, data) {
+    var wrap = scEl('div');
+    var form = scEl('div');
+
+    var nameGroup = scEl('div', 'form-group');
+    nameGroup.appendChild(scEl('div', 'label', 'Storage Name'));
+    var nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'input input-uppercase';
+    nameInput.value = data.storage_name || '';
+    nameInput.placeholder = 'e.g. GUDANG A COLD STORAGE';
+    nameInput.addEventListener('input', function () {
+      var pos = nameInput.selectionStart;
+      nameInput.value = nameInput.value.toUpperCase();
+      if (pos !== null) nameInput.setSelectionRange(pos, pos);
+    });
+    nameGroup.appendChild(nameInput);
+    form.appendChild(nameGroup);
+
+    var rateRow = scEl('div', 'form-group');
+    rateRow.appendChild(scEl('div', 'label', 'Storage Cost Rate'));
+    var rateFlex = scEl('div');
+    rateFlex.style.cssText = 'display:flex; gap:var(--space-2); flex-wrap:wrap;';
+    var rateInput = document.createElement('input');
+    rateInput.type = 'text';
+    rateInput.inputMode = 'decimal';
+    rateInput.className = 'input input-number-comma';
+    rateInput.style.cssText = 'flex:1; min-width:120px;';
+    rateInput.value = data.rate_amount !== null && data.rate_amount !== undefined ? formatNumberInput(String(data.rate_amount)) : '';
+    rateInput.placeholder = 'Rate';
+    initNumberCommaInput(rateInput);
+    var unitSelect = document.createElement('select');
+    unitSelect.className = 'select';
+    unitSelect.style.cssText = 'flex:2; min-width:160px;';
+    [['kg', 'per KG'], ['primary', 'per ' + (l.primary_unit_label || 'Primary unit')], ['secondary', 'per ' + (l.secondary_unit_label || 'Secondary unit')]].forEach(function (pair) {
+      var opt = document.createElement('option');
+      opt.value = pair[0];
+      opt.textContent = pair[1];
+      unitSelect.appendChild(opt);
+    });
+    unitSelect.value = data.rate_unit || 'kg';
+    rateFlex.appendChild(rateInput);
+    rateFlex.appendChild(unitSelect);
+    rateRow.appendChild(rateFlex);
+    form.appendChild(rateRow);
+
+    var periodGroup = scEl('div', 'form-group');
+    periodGroup.appendChild(scEl('div', 'label', 'Charge every (days)'));
+    var periodInput = document.createElement('input');
+    periodInput.type = 'text';
+    periodInput.inputMode = 'numeric';
+    periodInput.className = 'input';
+    periodInput.value = data.period_days || 30;
+    periodGroup.appendChild(periodInput);
+    form.appendChild(periodGroup);
+
+    var errEl = scEl('div', 'empty-sub');
+    errEl.style.cssText = 'display:none; color:var(--danger);';
+    form.appendChild(errEl);
+
+    var saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn btn-primary';
+    saveBtn.style.width = '100%';
+    saveBtn.textContent = data.configured && data.cost_type === 'variable' ? 'Save Settings' : 'Save & Continue';
+    saveBtn.addEventListener('click', function () {
+      errEl.style.display = 'none';
+      var payload = {
+        id: l.id,
+        cost_type: 'variable',
+        storage_name: nameInput.value.trim(),
+        rate_amount: String(parseNumberInput(rateInput.value)),
+        rate_unit: unitSelect.value,
+        period_days: String(parseInt(periodInput.value, 10) || 30)
+      };
+      if (!payload.storage_name) { errEl.textContent = 'Storage name is required.'; errEl.style.display = 'block'; return; }
+      if (isNaN(parseNumberInput(rateInput.value)) || parseNumberInput(rateInput.value) <= 0) {
+        errEl.textContent = 'Enter a valid rate.'; errEl.style.display = 'block'; return;
+      }
+      saveBtn.disabled = true;
+      scSaveConfig(payload, function (res) {
+        saveBtn.disabled = false;
+        if (!res.ok) { errEl.textContent = res.message || 'Failed to save.'; errEl.style.display = 'block'; return; }
+        loadStorageCost(l);
+      });
+    });
+    form.appendChild(saveBtn);
+
+    wrap.appendChild(form);
+    return wrap;
+  }
+
+  // ---- Variable: batches + periods list ----
+  var scPendingPeriod = null; // { logistic_id, batch_type, batch_ref_id, period_index } while scPeriodDateOverlay is open
+
+  function scRenderBatches(l, data) {
+    var wrap = scEl('div');
+
+    var summary = scEl('div', 'empty-sub');
+    summary.style.marginBottom = 'var(--space-3)';
+    summary.textContent = (data.storage_name || '') + ' · ' + scFmtIDR(data.rate_amount) + ' ' + scRateUnitDisplay(data.rate_unit, l) + ' / ' + data.period_days + ' days';
+    wrap.appendChild(summary);
+
+    var editToggle = document.createElement('button');
+    editToggle.type = 'button';
+    editToggle.className = 'btn btn-secondary';
+    editToggle.style.cssText = 'width:100%; margin-bottom:var(--space-3);';
+    editToggle.textContent = 'Edit Settings';
+    editToggle.addEventListener('click', function () {
+      wrap.innerHTML = '';
+      wrap.appendChild(scRenderVariableForm(l, data));
+    });
+    wrap.appendChild(editToggle);
+
+    if (!data.batches.length) {
+      wrap.appendChild(scEl('div', 'log-detail-doc-empty', 'No stock on hand for this product yet — nothing to charge.'));
+    }
+
+    data.batches.forEach(function (batch) {
+      var card = scEl('div', 'sc-batch-card');
+      var title = scEl('div', 'sc-batch-title');
+      title.appendChild(scEl('span', null, batch.label));
+      title.appendChild(scEl('span', null, scFmtIDR(batch.total_cost)));
+      card.appendChild(title);
+
+      batch.periods.forEach(function (p) {
+        var row = scEl('div', 'sc-period-row');
+        var left = scEl('div', 'sc-period-left');
+        left.appendChild(scEl('div', null, p.month_label));
+        var dates = scEl('div', 'sc-period-dates', p.start_date + ' → ' + p.end_date);
+        dates.addEventListener('click', function () { scOpenPeriodDateEdit(l, batch, p); });
+        left.appendChild(dates);
+        row.appendChild(left);
+
+        var right = scEl('div', 'sc-period-right');
+        var qtyUnitLabel = data.rate_unit === 'primary' ? (l.primary_unit_label || '')
+          : data.rate_unit === 'secondary' ? (l.secondary_unit_label || '') : 'KG';
+        right.appendChild(scEl('div', null, fmtNum(p.qty_for_rate) + ' ' + qtyUnitLabel + ' remaining'));
+        right.appendChild(scEl('div', 'sc-period-cost', p.cost !== null ? scFmtIDR(p.cost) : '-'));
+        row.appendChild(right);
+
+        card.appendChild(row);
+      });
+
+      var totalRow = scEl('div', 'sc-batch-total');
+      totalRow.appendChild(scEl('span', null, 'Batch Total'));
+      totalRow.appendChild(scEl('span', null, scFmtIDR(batch.total_cost)));
+      card.appendChild(totalRow);
+
+      wrap.appendChild(card);
+    });
+
+    if (data.batches.length > 1) {
+      var grand = scEl('div', 'sc-grand-total');
+      grand.appendChild(scEl('span', null, 'Grand Total (all batches)'));
+      grand.appendChild(scEl('span', null, scFmtIDR(data.grand_total_cost)));
+      wrap.appendChild(grand);
+    }
+
+    var changeBtn = document.createElement('button');
+    changeBtn.type = 'button';
+    changeBtn.className = 'btn btn-secondary';
+    changeBtn.style.cssText = 'width:100%; margin-top:var(--space-3);';
+    changeBtn.textContent = 'Change Category';
+    changeBtn.addEventListener('click', function () {
+      wrap.innerHTML = '';
+      wrap.appendChild(scRenderCategoryPicker(l, data));
+    });
+    wrap.appendChild(changeBtn);
+    scAddResetButton(wrap, l);
+
+    return wrap;
+  }
+
+  // Reset: wipes storage cost back to "not configured yet" for this
+  // product — different from "Change Category", which keeps whatever the
+  // NEW category's own data ends up being. Always reverify-gated (see
+  // ajax/reset_storage_cost.php), regardless of which category is current.
+  function scDoReset(l) {
+    fetch('ajax/reset_storage_cost.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id: l.id }).toString()
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res.success === false) { openLogisticReverify('resetStorageCost', { id: l.id }); return; }
+        if (!res.ok) { alert(res.message || 'Failed to reset storage cost.'); return; }
+        loadStorageCost(l);
+      })
+      .catch(function () { alert('Connection error.'); });
+  }
+
+  function scAddResetButton(wrap, l) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-danger';
+    btn.style.cssText = 'width:100%; margin-top:var(--space-2);';
+    btn.textContent = 'Reset (Delete All Storage Cost Data)';
+    btn.addEventListener('click', function () {
+      if (!confirm('Reset storage cost for this product? This permanently deletes the saved category, settings, and all period-date overrides, as if storage cost was never configured. This cannot be undone.')) return;
+      scDoReset(l);
+    });
+    wrap.appendChild(btn);
+  }
+
+  function scOpenPeriodDateEdit(l, batch, period) {
+    scPendingPeriod = { logistic_id: l.id, batch_type: batch.batch_type, batch_ref_id: batch.batch_ref_id, period_index: period.index };
+    document.getElementById('scPeriodDateInput').value = period.start_date;
+    document.getElementById('scPeriodDateError').style.display = 'none';
+    show(document.getElementById('scPeriodDateOverlay'));
+  }
+
+  document.getElementById('btnScPeriodDateCancel').addEventListener('click', function () {
+    hide(document.getElementById('scPeriodDateOverlay'));
+    scPendingPeriod = null;
+  });
+  document.getElementById('scPeriodDateOverlay').addEventListener('click', function (e) {
+    if (e.target === this) { hide(this); scPendingPeriod = null; }
+  });
+  document.getElementById('btnScPeriodDateSave').addEventListener('click', function () {
+    if (!scPendingPeriod) return;
+    var errEl = document.getElementById('scPeriodDateError');
+    var val = document.getElementById('scPeriodDateInput').value;
+    if (!val) { errEl.textContent = 'Pick a date.'; errEl.style.display = 'block'; return; }
+    fetch('ajax/update_storage_cost_period.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        logistic_id: scPendingPeriod.logistic_id,
+        batch_type: scPendingPeriod.batch_type,
+        batch_ref_id: scPendingPeriod.batch_ref_id,
+        period_index: scPendingPeriod.period_index,
+        start_date: val
+      }).toString()
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (!res.ok) { errEl.textContent = res.message || 'Failed to save.'; errEl.style.display = 'block'; return; }
+        hide(document.getElementById('scPeriodDateOverlay'));
+        scPendingPeriod = null;
+        if (currentDetailRow) loadStorageCost(currentDetailRow);
+      })
+      .catch(function () { errEl.textContent = 'Connection error.'; errEl.style.display = 'block'; });
+  });
+
+  // ---- "None" view ----
+  function scRenderNone(l, data) {
+    var wrap = scEl('div');
+    wrap.appendChild(scEl('div', 'log-detail-doc-empty', 'No storage cost for this product.'));
+    var changeBtn = document.createElement('button');
+    changeBtn.type = 'button';
+    changeBtn.className = 'btn btn-secondary';
+    changeBtn.style.cssText = 'width:100%; margin-top:var(--space-3);';
+    changeBtn.textContent = 'Change Category';
+    changeBtn.addEventListener('click', function () {
+      wrap.innerHTML = '';
+      wrap.appendChild(scRenderCategoryPicker(l, data));
+    });
+    wrap.appendChild(changeBtn);
+    scAddResetButton(wrap, l);
+    return wrap;
+  }
+
+  // ---- "Fixed" view (placeholder, see PROJECT_NOTES.md item #3) ----
+  function scRenderFixed(l, data) {
+    var wrap = scEl('div');
+    wrap.appendChild(scEl('div', 'empty-sub', 'Fixed-amount storage cost: ' + scFmtIDR(data.fixed_amount)));
+    wrap.appendChild(scEl('div', 'log-detail-doc-empty', 'Period breakdown for Fixed cost isn’t built yet — coming later.'));
+    var changeBtn = document.createElement('button');
+    changeBtn.type = 'button';
+    changeBtn.className = 'btn btn-secondary';
+    changeBtn.style.cssText = 'width:100%; margin-top:var(--space-3);';
+    changeBtn.textContent = 'Change Category';
+    changeBtn.addEventListener('click', function () {
+      wrap.innerHTML = '';
+      wrap.appendChild(scRenderCategoryPicker(l, data));
+    });
+    wrap.appendChild(changeBtn);
+    scAddResetButton(wrap, l);
+    return wrap;
+  }
+
+  // Lets the user re-open the 3-way category choice from inside an already
+  // -configured card (None/Variable/Fixed "Change Category" buttons above).
+  // Picking a DIFFERENT category than the one saved is only ever committed
+  // once that category's own form is saved — at which point
+  // save_storage_cost_config.php itself detects the switch and, if this
+  // logistic already had variable/fixed data, gates it behind the shared
+  // re-verify password (see openLogisticReverify's 'saveStorageCost' branch
+  // below) and wipes storage_cost_period_overrides.
+  function scRenderCategoryPicker(l, data) {
+    var wrap = scEl('div');
+    wrap.appendChild(scRenderTypeChoice(data, function (type) {
+      scShowTypeBody(l, data, type);
+    }));
+    return wrap;
+  }
+
+  function scShowTypeBody(l, data, type) {
+    scContent.innerHTML = '';
+    if (type === 'none') {
+      if (!data.configured || data.cost_type !== 'none') {
+        // Not yet saved as 'none' -- show a quick confirm/save button
+        // instead of silently claiming it's already set.
+        var wrap = scEl('div');
+        wrap.appendChild(scEl('div', 'log-detail-doc-empty', 'This product will be marked as having no storage cost.'));
+        var saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'btn btn-primary';
+        saveBtn.style.cssText = 'width:100%; margin-top:var(--space-3);';
+        saveBtn.textContent = 'Confirm: No Storage Cost';
+        saveBtn.addEventListener('click', function () {
+          saveBtn.disabled = true;
+          scSaveConfig({ id: l.id, cost_type: 'none' }, function (res) {
+            saveBtn.disabled = false;
+            if (!res.ok) { alert(res.message || 'Failed to save.'); return; }
+            loadStorageCost(l);
+          });
+        });
+        wrap.appendChild(saveBtn);
+        scContent.appendChild(wrap);
+      } else {
+        scContent.appendChild(scRenderNone(l, data));
+      }
+      return;
+    }
+    if (type === 'variable') {
+      scContent.appendChild(scRenderVariableForm(l, data.cost_type === 'variable' ? data : Object.assign({}, data, { storage_name: null, rate_amount: null, rate_unit: null, period_days: 30 })));
+      return;
+    }
+    if (type === 'fixed') {
+      var fwrap = scEl('div');
+      var fg = scEl('div', 'form-group');
+      fg.appendChild(scEl('div', 'label', 'Fixed Amount (IDR)'));
+      var fInput = document.createElement('input');
+      fInput.type = 'text';
+      fInput.inputMode = 'decimal';
+      fInput.className = 'input input-number-comma';
+      fInput.value = data.cost_type === 'fixed' && data.fixed_amount !== null ? formatNumberInput(String(data.fixed_amount)) : '';
+      initNumberCommaInput(fInput);
+      fg.appendChild(fInput);
+      fwrap.appendChild(fg);
+      var fErr = scEl('div', 'empty-sub'); fErr.style.cssText = 'display:none; color:var(--danger);';
+      fwrap.appendChild(fErr);
+      var fBtn = document.createElement('button');
+      fBtn.type = 'button';
+      fBtn.className = 'btn btn-primary';
+      fBtn.style.width = '100%';
+      fBtn.textContent = 'Save';
+      fBtn.addEventListener('click', function () {
+        var amt = parseNumberInput(fInput.value);
+        if (isNaN(amt) || amt < 0) { fErr.textContent = 'Enter a valid amount.'; fErr.style.display = 'block'; return; }
+        fBtn.disabled = true;
+        scSaveConfig({ id: l.id, cost_type: 'fixed', fixed_amount: String(amt) }, function (res) {
+          fBtn.disabled = false;
+          if (!res.ok) { fErr.textContent = res.message || 'Failed to save.'; fErr.style.display = 'block'; return; }
+          loadStorageCost(l);
+        });
+      });
+      fwrap.appendChild(fBtn);
+      scContent.appendChild(fwrap);
+    }
+  }
+
+  function loadStorageCost(l) {
+    scCurrentLogisticId = l.id;
+    scContent.innerHTML = '<div class="log-detail-doc-empty">Loading…</div>';
+    fetch('ajax/get_storage_cost.php?logistic_id=' + encodeURIComponent(l.id), { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (currentDetailRow !== l || currentDetailRow.id !== l.id) return; // fly window moved on to a different product
+        if (!res.ok) { scContent.innerHTML = ''; scContent.appendChild(scEl('div', 'log-detail-doc-empty', res.message || 'Failed to load storage cost.')); return; }
+        scCurrentData = res.data;
+        scStatusMap[String(l.id)] = res.data.configured ? res.data.cost_type : 'unconfigured';
+        scApplyGlow();
+        logDetailStorageCostGroup.classList.toggle('sc-needs-config', !res.data.configured);
+
+        scContent.innerHTML = '';
+        if (!res.data.configured) {
+          scContent.appendChild(scRenderTypeChoice(res.data, function (type) { scShowTypeBody(l, res.data, type); }));
+          return;
+        }
+        if (res.data.cost_type === 'none') { scContent.appendChild(scRenderNone(l, res.data)); return; }
+        if (res.data.cost_type === 'variable') { scContent.appendChild(scRenderBatches(l, res.data)); return; }
+        if (res.data.cost_type === 'fixed') { scContent.appendChild(scRenderFixed(l, res.data)); return; }
+      })
+      .catch(function () {
+        if (currentDetailRow === l) {
+          scContent.innerHTML = '';
+          scContent.appendChild(scEl('div', 'log-detail-doc-empty', 'Connection error.'));
+        }
+      });
+  }
 
   // ---------- Init ----------
   refreshUnitSelects();
