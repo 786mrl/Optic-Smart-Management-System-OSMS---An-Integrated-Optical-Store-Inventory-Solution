@@ -191,6 +191,83 @@ if ($hasBookings) {
     }
 }
 
+// Selling totals per logistic_id — ALL customers, ALL invoice statuses,
+// no filtering by status (user decision, see PROJECT_NOTES.md). Unlike
+// list_customer_orders.php (which is scoped to one customer), this is
+// scoped to one product across every customer. Feeds the Selling line in
+// the "Transaction Details" card of the Logistic List detail fly window;
+// the per-transaction breakdown behind it is loaded on demand from
+// ajax/list_logistic_sales.php when that line is clicked.
+$sellingByLogistic = [];
+$sellResult = $lisani_conn->query(
+    "SELECT logistic_id,
+            SUM(qty_primary_package) AS total_qty,
+            SUM(total_price) AS total_value
+     FROM logistic_movements
+     WHERE movement_type = 'out'
+     GROUP BY logistic_id"
+);
+if ($sellResult instanceof mysqli_result) {
+    while ($s = $sellResult->fetch_assoc()) {
+        $sellingByLogistic[(int) $s['logistic_id']] = [
+            'total_qty'   => $s['total_qty'],
+            'total_value' => $s['total_value'],
+        ];
+    }
+}
+
+// Purchase totals per activity_id — disbursement transactions tagged to
+// that activity (shipment-level cost: freight, customs, etc. — this is
+// NOT split per product, unlike Selling above, because purchase cost is
+// recorded per shipment in transaction_disbursements.activity_id, not per
+// logistic_id). Same underlying data as the dashboard's Finance Report
+// ledger (get_finance_report.php), aggregated here by activity_id instead
+// of exposed as a flat ledger. Bank fees are summed INTO this same total
+// (user decision, 10 Des 2026: "bank fee dimasukkan") — the per-transaction
+// breakdown (which still shows each bank fee as its own line, same as the
+// dashboard ledger) is loaded on demand from ajax/list_activity_purchases.php.
+$purchaseByActivity = [];
+$purchResult = $lisani_conn->query(
+    "SELECT d.activity_id, SUM(t.final_amount_idr) AS total_value
+     FROM transactions t
+     JOIN transaction_disbursements d ON d.transaction_id = t.id
+     WHERE t.category = 'disbursement'
+     GROUP BY d.activity_id"
+);
+if ($purchResult instanceof mysqli_result) {
+    while ($p = $purchResult->fetch_assoc()) {
+        $purchaseByActivity[(int) $p['activity_id']] = (float) $p['total_value'];
+    }
+}
+// disbursement_bank_fees may not exist yet on this DB — guarded the same
+// way $hasDefectiveQty/$hasBookings are above. fee_currency likewise may
+// not exist yet even once the table itself does (see get_finance_report.php
+// for the same two-step guard) — foreign fees are converted to IDR before
+// being added in, same as that file does.
+if (aosTableExists($lisani_conn, 'disbursement_bank_fees')) {
+    $hasFeeCurrency = aosColumnExists($lisani_conn, 'disbursement_bank_fees', 'fee_currency');
+    $feeCols = $hasFeeCurrency
+        ? 'bf.fee_amount, bf.fee_currency, bf.fee_exchange_rate'
+        : 'bf.fee_amount, NULL AS fee_currency, NULL AS fee_exchange_rate';
+    $feeResult = $lisani_conn->query(
+        "SELECT d.activity_id, $feeCols
+         FROM disbursement_bank_fees bf
+         JOIN transactions t ON t.id = bf.transaction_id
+         JOIN transaction_disbursements d ON d.transaction_id = t.id
+         WHERE t.category = 'disbursement'"
+    );
+    if ($feeResult instanceof mysqli_result) {
+        while ($f = $feeResult->fetch_assoc()) {
+            $feeAmount = (float) $f['fee_amount'];
+            if ($f['fee_currency'] !== null && $f['fee_currency'] !== 'IDR' && $f['fee_exchange_rate'] !== null) {
+                $feeAmount *= (float) $f['fee_exchange_rate'];
+            }
+            $faid = (int) $f['activity_id'];
+            $purchaseByActivity[$faid] = ($purchaseByActivity[$faid] ?? 0.0) + $feeAmount;
+        }
+    }
+}
+
 $rows = [];
 while ($r = $result->fetch_assoc()) {
     $deptKey = null;
@@ -325,6 +402,22 @@ while ($r = $result->fetch_assoc()) {
             'custom'    => $docCounts[$aid]['custom']    ?? 0,
             'consignee' => $docCounts[$aid]['consignee'] ?? 0,
         ],
+        // null-safe default: a product that has never been sold at all has
+        // no entry in $sellingByLogistic.
+        'selling' => $sellingByLogistic[(int) $r['id']] ?? ['total_qty' => 0, 'total_value' => 0],
+        // Keyed by activity_id, NOT this row's own id — every product
+        // (logistic_id) under the same activity shows the SAME purchase
+        // total, since it's a shipment-level cost (see comment above).
+        'purchase' => ['total_value' => $purchaseByActivity[$aid] ?? 0.0],
+        // Profit = Selling total_value (this product) - Purchase total_value
+        // (this product's whole activity/shipment cost). Simple subtraction,
+        // not its own ledger — NOT split further if an activity has several
+        // products, so summing "profit" across every product under one
+        // activity will double-count that shipment's purchase cost; this is
+        // a per-card figure, not meant to be aggregated (user request,
+        // 10 Des 2026).
+        'profit' => (float) ($sellingByLogistic[(int) $r['id']]['total_value'] ?? 0)
+                  - (float) ($purchaseByActivity[$aid] ?? 0.0),
     ];
 }
 

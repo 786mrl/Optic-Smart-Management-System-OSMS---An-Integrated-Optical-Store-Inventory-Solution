@@ -745,10 +745,89 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
           <button type="button" class="btn btn-primary log-detail-action-btn" id="btnLogDetailAddDoc">Add Document</button>
         </div>
       </div>
+      <!-- 4th card: Transaction Details. Purchase section deferred (see
+           PROJECT_NOTES.md, "Log terbaru") — only Selling is built for now.
+           Selling shows this product's total qty + value sold across ALL
+           customers/ALL invoice statuses (list_logistics.php's `selling`
+           field); clicking it opens logSellingDetailOverlay with the
+           per-transaction breakdown (ajax/list_logistic_sales.php). -->
+      <div class="log-detail-group log-detail-collapsible">
+        <div class="log-detail-group-header">
+          <span class="log-detail-group-title">Transaction Details</span>
+          <i class="ti ti-chevron-right log-detail-group-chevron"></i>
+        </div>
+        <div class="log-detail-group-body">
+          <div id="logDetailTransactionRows"></div>
+        </div>
+      </div>
     </div>
     <div class="modal-footer" style="flex-wrap:wrap;">
       <button type="button" class="btn btn-danger" id="btnLogDetailDelete">Delete</button>
       <button type="button" class="btn btn-secondary" id="btnLogDetailClose">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Selling detail fly window — opened by clicking the Selling row in the
+     Transaction Details card. Per-transaction breakdown for this ONE
+     product, across ALL customers and ALL invoice statuses (status shown
+     per row, not filtered — see PROJECT_NOTES.md). Sort order is picked
+     here by the user (not a fixed decision), via #logSellingSort. -->
+<div class="modal-overlay" id="logSellingDetailOverlay" style="display:none;">
+  <div class="modal">
+    <div class="modal-header"><div class="modal-title" id="logSellingDetailTitle">Selling Detail</div></div>
+    <div class="modal-body">
+      <div class="accordion-row" style="padding-bottom:var(--space-3); margin-bottom:var(--space-2); border-bottom:1px dashed rgba(255,255,255,0.06);">
+        <span class="accordion-row-label">Total Sold</span>
+        <span class="accordion-row-value" id="logSellingDetailTotals">-</span>
+      </div>
+      <div class="form-group" style="margin-bottom:var(--space-2);">
+        <select class="select" id="logSellingSort">
+          <option value="date_desc">Newest first</option>
+          <option value="date_asc">Oldest first</option>
+          <option value="customer">Customer name (A-Z)</option>
+          <option value="value_desc">Value (highest first)</option>
+          <option value="qty_desc">Qty (highest first)</option>
+        </select>
+      </div>
+      <div class="empty-sub" id="logSellingDetailEmpty" style="display:none;">Loading&hellip;</div>
+      <div id="logSellingDetailList"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" id="btnLogSellingDetailClose">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Purchase detail fly window — opened by clicking the Purchase row in the
+     Transaction Details card. Scoped to the ACTIVITY (shipment), not this
+     one product — same result opens for every product under the same
+     activity_id, since purchase cost (freight, customs, etc.) isn't split
+     per product (see ajax/list_activity_purchases.php). Bank fee rows are
+     included in the total and listed as their own rows, same as the
+     dashboard's Finance Report ledger. Sort order picked by the user here,
+     via #logPurchaseSort — not a fixed decision. -->
+<div class="modal-overlay" id="logPurchaseDetailOverlay" style="display:none;">
+  <div class="modal">
+    <div class="modal-header"><div class="modal-title" id="logPurchaseDetailTitle">Purchase Detail</div></div>
+    <div class="modal-body">
+      <div class="accordion-row" style="padding-bottom:var(--space-3); margin-bottom:var(--space-2); border-bottom:1px dashed rgba(255,255,255,0.06);">
+        <span class="accordion-row-label">Total Purchase (incl. Bank Fee)</span>
+        <span class="accordion-row-value" id="logPurchaseDetailTotals">-</span>
+      </div>
+      <div class="form-group" style="margin-bottom:var(--space-2);">
+        <select class="select" id="logPurchaseSort">
+          <option value="date_asc">Oldest first</option>
+          <option value="date_desc">Newest first</option>
+          <option value="category">Category (A-Z)</option>
+          <option value="value_desc">Value (highest first)</option>
+        </select>
+      </div>
+      <div class="empty-sub" id="logPurchaseDetailEmpty" style="display:none;">Loading&hellip;</div>
+      <div id="logPurchaseDetailList"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" id="btnLogPurchaseDetailClose">Close</button>
     </div>
   </div>
 </div>
@@ -1443,6 +1522,19 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
   }
 
+  // Duplicated per-file on purpose (no shared JS scope between
+  // *_content.php files, see PROJECT_NOTES.md) — same formatting as
+  // transaction_content.php's own formatIDR().
+  function fmtIDR(v) {
+    var n = parseFloat(v);
+    if (isNaN(n)) return '-';
+    var hasCents = Math.round(n * 100) % 100 !== 0;
+    return 'IDR ' + n.toLocaleString('en-US', {
+      minimumFractionDigits: hasCents ? 2 : 0,
+      maximumFractionDigits: 2
+    });
+  }
+
   // Each row is now a flat "push" card — tap anywhere to open
   // logDetailOverlay (see openLogisticDetail() below) instead of expanding
   // inline. Keeps just enough on the card itself (name, code, department)
@@ -1488,6 +1580,7 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
   var logDetailActivityRows   = document.getElementById('logDetailActivityRows');
   var logDetailLogisticRows   = document.getElementById('logDetailLogisticRows');
   var logDetailDocuments      = document.getElementById('logDetailDocuments');
+  var logDetailTransactionRows = document.getElementById('logDetailTransactionRows');
   var currentDetailRow        = null; // the row object from list_logistics.php currently open in this fly window
 
   // Each group (Activity Details / Logistic / Documents) toggles on its
@@ -1706,6 +1799,30 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     highlight.appendChild(hValue);
     logDetailLogisticRows.appendChild(highlight);
 
+    // ---- Transaction Details card: Purchase + Selling sections ----
+    // l.purchase = { total_value } (activity-level, same figure for every
+    // product under the same activity_id — purchase cost isn't split per
+    // product) and l.selling = { total_qty, total_value } (per product),
+    // both from list_logistics.php, always present.
+    logDetailTransactionRows.innerHTML = '';
+    logDetailTransactionRows.appendChild(accordionRowClickable('Purchase', fmtIDR(l.purchase.total_value), function () { openPurchaseDetail(l); }));
+    var sellingLabel = fmtNum(l.selling.total_qty) + ' ' + (l.primary_unit_label || '') + '  \u00b7  ' + fmtIDR(l.selling.total_value);
+    logDetailTransactionRows.appendChild(accordionRowClickable('Selling', sellingLabel, function () { openSellingDetail(l); }));
+    // Profit = Selling total_value - Purchase total_value (computed in
+    // list_logistics.php, see that file — not its own clickable detail,
+    // just a plain row). Colored green/red so a loss reads as visually
+    // distinct from a profit at a glance.
+    var profitNum = Number(l.profit);
+    // Negative shown accounting-style, in parentheses, never a minus sign
+    // (user request, 10 Des 2026) — fmtIDR() itself still formats the
+    // absolute value, parentheses wrap it here.
+    var profitText = profitNum < 0 ? '(' + fmtIDR(Math.abs(profitNum)) + ')' : fmtIDR(profitNum);
+    var profitRow = accordionRow('Profit', profitText);
+    var profitValueEl = profitRow.querySelector('.accordion-row-value');
+    profitValueEl.style.color = (profitNum < 0) ? 'var(--danger)' : 'var(--success)';
+    profitValueEl.style.fontWeight = '700';
+    logDetailTransactionRows.appendChild(profitRow);
+
     loadLogDetailDocuments(l.activity_id);
 
     show(logDetailOverlay);
@@ -1730,6 +1847,267 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
   document.getElementById('btnLogDetailClose').addEventListener('click', function () { hide(logDetailOverlay); });
   logDetailOverlay.addEventListener('click', function (e) {
     if (e.target === logDetailOverlay) hide(logDetailOverlay);
+  });
+
+  // ---------- Selling Detail fly window (logSellingDetailOverlay) ----------
+  var logSellingDetailOverlay = document.getElementById('logSellingDetailOverlay');
+  var logSellingDetailTitle   = document.getElementById('logSellingDetailTitle');
+  var logSellingDetailTotals  = document.getElementById('logSellingDetailTotals');
+  var logSellingDetailEmpty   = document.getElementById('logSellingDetailEmpty');
+  var logSellingDetailList    = document.getElementById('logSellingDetailList');
+  var logSellingSort          = document.getElementById('logSellingSort');
+  var logSellingRows          = []; // last rows[] fetched from list_logistic_sales.php, re-sorted in place on screen
+
+  function renderSellingDetail() {
+    var rows = logSellingRows.slice();
+    var sortBy = logSellingSort.value;
+    rows.sort(function (a, b) {
+      switch (sortBy) {
+        case 'date_asc':
+          return (a.movement_date + ' ' + a.created_at).localeCompare(b.movement_date + ' ' + b.created_at);
+        case 'customer':
+          return (a.customer_name || '').localeCompare(b.customer_name || '');
+        case 'value_desc':
+          return parseFloat(b.total_price) - parseFloat(a.total_price);
+        case 'qty_desc':
+          return parseFloat(b.qty) - parseFloat(a.qty);
+        case 'date_desc':
+        default:
+          return (b.movement_date + ' ' + b.created_at).localeCompare(a.movement_date + ' ' + a.created_at);
+      }
+    });
+
+    logSellingDetailList.innerHTML = '';
+    if (!rows.length) {
+      logSellingDetailEmpty.style.display = 'block';
+      logSellingDetailEmpty.textContent = 'No selling transactions yet.';
+      return;
+    }
+    logSellingDetailEmpty.style.display = 'none';
+
+    rows.forEach(function (row) {
+      var card = document.createElement('div');
+      card.className = 'accordion-row';
+      card.style.flexDirection = 'column';
+      card.style.alignItems = 'stretch';
+      card.style.gap = 'var(--space-1)';
+      card.style.paddingBottom = 'var(--space-2)';
+      card.style.marginBottom = 'var(--space-2)';
+      card.style.borderBottom = '1px dashed rgba(255,255,255,0.06)';
+
+      var top = document.createElement('div');
+      top.style.display = 'flex';
+      top.style.justifyContent = 'space-between';
+      top.style.gap = 'var(--space-2)';
+      var who = document.createElement('span');
+      who.style.fontWeight = '600';
+      who.textContent = row.customer_name || '(Unknown customer)';
+      var when = document.createElement('span');
+      when.style.color = 'var(--text-muted)';
+      when.textContent = row.movement_date || '-';
+      top.appendChild(who);
+      top.appendChild(when);
+
+      var mid = document.createElement('div');
+      mid.style.display = 'flex';
+      mid.style.justifyContent = 'space-between';
+      mid.style.color = 'var(--text-secondary)';
+      mid.style.fontSize = '.9em';
+      var qtyPrice = document.createElement('span');
+      qtyPrice.textContent = fmtNum(row.qty) + ' x ' + fmtIDR(row.price);
+      var total = document.createElement('span');
+      total.style.fontWeight = '600';
+      total.textContent = fmtIDR(row.total_price);
+      mid.appendChild(qtyPrice);
+      mid.appendChild(total);
+
+      var bottom = document.createElement('div');
+      bottom.style.display = 'flex';
+      bottom.style.justifyContent = 'space-between';
+      bottom.style.fontSize = '.85em';
+      bottom.style.color = 'var(--text-muted)';
+      var inv = document.createElement('span');
+      inv.textContent = row.invoice_number || '(No invoice)';
+      var status = document.createElement('span');
+      var badgeClass = 'badge';
+      if (row.status === 'paid') badgeClass += ' badge-success';
+      else if (row.status === 'cancelled') badgeClass += ' badge-danger';
+      else if (row.status) badgeClass += ' badge-warning';
+      status.className = badgeClass;
+      status.textContent = row.status || '-';
+      bottom.appendChild(inv);
+      bottom.appendChild(status);
+
+      card.appendChild(top);
+      card.appendChild(mid);
+      card.appendChild(bottom);
+      logSellingDetailList.appendChild(card);
+    });
+  }
+
+  function openSellingDetail(l) {
+    logSellingDetailTitle.textContent = 'Selling Detail \u2014 ' + l.activity_name;
+    logSellingRows = [];
+    logSellingDetailTotals.textContent = '-';
+    logSellingDetailList.innerHTML = '';
+    logSellingDetailEmpty.style.display = 'block';
+    logSellingDetailEmpty.textContent = 'Loading\u2026';
+    show(logSellingDetailOverlay);
+
+    fetch('ajax/list_logistic_sales.php?logistic_id=' + encodeURIComponent(l.id))
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (!res.ok) {
+          logSellingDetailEmpty.textContent = res.message || 'Failed to load the selling detail.';
+          return;
+        }
+        logSellingRows = res.data.rows || [];
+        logSellingDetailTotals.textContent = fmtNum(res.data.total_qty) + ' ' + (l.primary_unit_label || '') + '  \u00b7  ' + fmtIDR(res.data.total_value);
+        renderSellingDetail();
+      })
+      .catch(function () {
+        logSellingDetailEmpty.style.display = 'block';
+        logSellingDetailEmpty.textContent = 'Failed to load the selling detail.';
+      });
+  }
+
+  logSellingSort.addEventListener('change', renderSellingDetail);
+  document.getElementById('btnLogSellingDetailClose').addEventListener('click', function () { hide(logSellingDetailOverlay); });
+  logSellingDetailOverlay.addEventListener('click', function (e) {
+    if (e.target === logSellingDetailOverlay) hide(logSellingDetailOverlay);
+  });
+
+  // ---------- Purchase Detail fly window (logPurchaseDetailOverlay) ----------
+  var logPurchaseDetailOverlay = document.getElementById('logPurchaseDetailOverlay');
+  var logPurchaseDetailTitle   = document.getElementById('logPurchaseDetailTitle');
+  var logPurchaseDetailTotals  = document.getElementById('logPurchaseDetailTotals');
+  var logPurchaseDetailEmpty   = document.getElementById('logPurchaseDetailEmpty');
+  var logPurchaseDetailList    = document.getElementById('logPurchaseDetailList');
+  var logPurchaseSort          = document.getElementById('logPurchaseSort');
+  var logPurchaseRows          = []; // last rows[] fetched from list_activity_purchases.php, re-sorted in place on screen
+
+  function renderPurchaseDetail() {
+    var rows = logPurchaseRows.slice();
+    var sortBy = logPurchaseSort.value;
+    rows.sort(function (a, b) {
+      switch (sortBy) {
+        case 'date_desc':
+          return String(b.date).localeCompare(String(a.date));
+        case 'category':
+          return (a.category || '').localeCompare(b.category || '');
+        case 'value_desc':
+          return parseFloat(b.amount) - parseFloat(a.amount);
+        case 'date_asc':
+        default:
+          return String(a.date).localeCompare(String(b.date));
+      }
+    });
+
+    logPurchaseDetailList.innerHTML = '';
+    if (!rows.length) {
+      logPurchaseDetailEmpty.style.display = 'block';
+      logPurchaseDetailEmpty.textContent = 'No purchase transactions yet.';
+      return;
+    }
+    logPurchaseDetailEmpty.style.display = 'none';
+
+    rows.forEach(function (row) {
+      var card = document.createElement('div');
+      card.className = 'accordion-row';
+      card.style.flexDirection = 'column';
+      card.style.alignItems = 'stretch';
+      card.style.gap = 'var(--space-1)';
+      card.style.paddingBottom = 'var(--space-2)';
+      card.style.marginBottom = 'var(--space-2)';
+      card.style.borderBottom = '1px dashed rgba(255,255,255,0.06)';
+      if (row.is_bank_fee) card.style.opacity = '0.85'; // visually subordinate to its disbursement row, same spirit as the dashboard ledger
+
+      var top = document.createElement('div');
+      top.style.display = 'flex';
+      top.style.justifyContent = 'space-between';
+      top.style.gap = 'var(--space-2)';
+      var label = document.createElement('span');
+      label.style.fontWeight = '600';
+      label.textContent = row.label || (row.is_bank_fee ? 'Bank Fee' : '(No description)');
+      var when = document.createElement('span');
+      when.style.color = 'var(--text-muted)';
+      when.textContent = row.date || '-';
+      top.appendChild(label);
+      top.appendChild(when);
+
+      var mid = document.createElement('div');
+      mid.style.display = 'flex';
+      mid.style.justifyContent = 'space-between';
+      mid.style.color = 'var(--text-secondary)';
+      mid.style.fontSize = '.9em';
+      var cat = document.createElement('span');
+      cat.textContent = row.category || '-';
+      if (row.is_bank_fee) {
+        var badge = document.createElement('span');
+        badge.className = 'badge badge-warning';
+        badge.style.marginLeft = 'var(--space-2)';
+        badge.textContent = 'Bank Fee';
+        cat.appendChild(badge);
+      }
+      var amt = document.createElement('span');
+      amt.style.fontWeight = '600';
+      amt.textContent = fmtIDR(row.amount) + (row.original ? ' (' + row.original + ')' : '');
+      mid.appendChild(cat);
+      mid.appendChild(amt);
+
+      var bottom = document.createElement('div');
+      bottom.style.display = 'flex';
+      bottom.style.justifyContent = 'space-between';
+      bottom.style.fontSize = '.85em';
+      bottom.style.color = 'var(--text-muted)';
+      var bankInfo = document.createElement('span');
+      bankInfo.textContent = (row.bank || '-') + (row.account_no ? (' \u2022 ' + row.account_no) : '');
+      var proof = document.createElement('span');
+      if (row.has_proof) {
+        proof.textContent = 'Proof attached';
+      } else {
+        proof.textContent = row.notes || '';
+      }
+      bottom.appendChild(bankInfo);
+      bottom.appendChild(proof);
+
+      card.appendChild(top);
+      card.appendChild(mid);
+      card.appendChild(bottom);
+      logPurchaseDetailList.appendChild(card);
+    });
+  }
+
+  function openPurchaseDetail(l) {
+    logPurchaseDetailTitle.textContent = 'Purchase Detail \u2014 ' + l.activity_name;
+    logPurchaseRows = [];
+    logPurchaseDetailTotals.textContent = '-';
+    logPurchaseDetailList.innerHTML = '';
+    logPurchaseDetailEmpty.style.display = 'block';
+    logPurchaseDetailEmpty.textContent = 'Loading\u2026';
+    show(logPurchaseDetailOverlay);
+
+    fetch('ajax/list_activity_purchases.php?activity_id=' + encodeURIComponent(l.activity_id))
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (!res.ok) {
+          logPurchaseDetailEmpty.textContent = res.message || 'Failed to load the purchase detail.';
+          return;
+        }
+        logPurchaseRows = res.data.rows || [];
+        logPurchaseDetailTotals.textContent = fmtIDR(res.data.total_value);
+        renderPurchaseDetail();
+      })
+      .catch(function () {
+        logPurchaseDetailEmpty.style.display = 'block';
+        logPurchaseDetailEmpty.textContent = 'Failed to load the purchase detail.';
+      });
+  }
+
+  logPurchaseSort.addEventListener('change', renderPurchaseDetail);
+  document.getElementById('btnLogPurchaseDetailClose').addEventListener('click', function () { hide(logPurchaseDetailOverlay); });
+  logPurchaseDetailOverlay.addEventListener('click', function (e) {
+    if (e.target === logPurchaseDetailOverlay) hide(logPurchaseDetailOverlay);
   });
 
   function loadLogisticList() {

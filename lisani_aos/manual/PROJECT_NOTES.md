@@ -778,6 +778,56 @@ Perlu konfirmasi keputusan:
 - Document Editor → Export as DOCX (OCR): belum pernah dites di LibreOffice/Google Docs (namespace `wps` murni
   ekstensi Microsoft 2010); belum ada pengujian batas performa untuk dokumen sangat panjang/padat teks per halaman.
 
+## Log terbaru
+- (10 Des 2026, Purchase DITES OK; Selling belum tervalidasi — belum ada data pembelian/penjualan asli utk
+  dicek) Card ke-4 "Transaction Details" ditambahkan di fly window `logDetailOverlay` (Logistic → List), sejajar
+  Activity Details/Logistic/Documents. Purchase sempat gagal ("Failed to load the purchase detail") karena
+  `ajax/list_activity_purchases.php` belum dipindahkan ke folder `ajax/` — sudah dipindahkan user, beres, tidak
+  ada bug di kodenya.
+  - (10 Des 2026, BELUM DITES) Tambah baris "Profit" di card ini = `selling.total_value` (produk ybs) −
+    `purchase.total_value` (activity/shipment ybs), dihitung di `list_logistics.php` sbg field baru `row.profit`
+    (bukan dari query baru). BUKAN baris clickable (tidak ada detail-nya sendiri), warna hijau/merah
+    (`var(--success)`/`var(--danger)`) tergantung tanda. Catatan penting: kalau 1 activity_id punya >1 produk,
+    menjumlahkan "profit" lintas produk dalam activity yg sama akan DOUBLE-COUNT biaya purchase-nya (karena
+    purchase di-share, bukan di-split per produk) — profit ini murni angka per-card, jangan dijumlahkan.
+  - `list_logistics.php`: tambah query agregat `SUM(qty_primary_package)`/`SUM(total_price)` dari
+    `logistic_movements` (`movement_type='out'`, semua customer) GROUP BY `logistic_id` → field baru
+    `row.selling = {total_qty, total_value}` (default `{0,0}` kalau produk belum pernah laku).
+  - File baru `ajax/list_logistic_sales.php` (pola sama persis dgn `list_customer_orders.php` tapi query
+    di-filter by `logistic_id`, bukan `customer_id`): GET `logistic_id` → `{ok, data:{product, total_qty,
+    total_value, rows:[{id, movement_date, created_at, customer_name, qty, price, total_price, invoice_number,
+    status}]}}`. Semua status invoice ditampilkan (bukan difilter) — keputusan user; `invoice_number`/`status`
+    `null` = movement lama yg belum pernah terikat invoice, frontend tampilkan "(No invoice)".
+  - UI: klik baris "Selling" (qty + IDR, keduanya ditampilkan) di card Transaction Details → buka fly window baru
+    `logSellingDetailOverlay`, list per transaksi (customer, tanggal, qty×harga, total, no. invoice, badge
+    status). Urutan BUKAN keputusan hardcode — ada dropdown `#logSellingSort` di fly window itu sendiri
+    (Newest/Oldest/Customer A-Z/Value/Qty), re-sort di client dari data yg sudah di-fetch sekali (tidak re-fetch
+    per ganti sort).
+  - `fmtIDR()` baru di `logistic_content.php` (duplikat lokal dari `formatIDR()` di `transaction_content.php`,
+    sesuai konvensi tidak ada shared scope antar `*_content.php`).
+  - Belum dites user.
+
+- (9 Des 2026, BELUM DITES) Purchase (bagian ke-2 card "Transaction Details") dibangun, basisnya ledger finance
+  report dashboard (`get_finance_report.php`, tabel `transactions`+`transaction_disbursements` category
+  'disbursement'), BUKAN per `logistic_id` seperti Selling — di-scope per **activity_id (shipment)**, karena
+  biaya purchase (ongkir, bea cukai, dll) dicatat per shipment, bukan per produk; jadi semua produk dalam satu
+  activity_id menampilkan angka Purchase yang SAMA. Bank fee (`disbursement_bank_fees`) dimasukkan ke dalam
+  total (keputusan user, 10 Des 2026) dan tetap tampil sebagai baris terpisah di detail, persis seperti ledger
+  dashboard.
+  - `list_logistics.php`: tambah agregat `SUM(final_amount_idr)` dari `transactions`+`transaction_disbursements`
+    (`category='disbursement'`) GROUP BY `activity_id`, ditambah bank fee (dikonversi ke IDR kalau `fee_currency`
+    asing, guard sama seperti `get_finance_report.php`) → field baru `row.purchase = {total_value}`, dikunci ke
+    `activity_id` row itu sendiri (bukan `id`-nya), default `{0}`.
+  - File baru `ajax/list_activity_purchases.php`: GET `activity_id` → `{ok, data:{activity_name, total_value,
+    rows:[{id, date, category, label, bank, account_no, amount, original, notes, is_bank_fee, has_proof}]}}`.
+    Baris bank fee (`is_bank_fee:true`, id disuffix `_fee`) diselipkan tepat setelah baris disbursement induknya,
+    sama seperti urutan di ledger dashboard. Tidak ada filter tanggal (ambil semua histori activity tsb).
+  - UI: baris "Purchase" (IDR saja, tidak ada qty — beda dari Selling) di atas baris "Selling" di card Transaction
+    Details, sesuai urutan asli diminta user → klik buka fly window baru `logPurchaseDetailOverlay` dgn dropdown
+    sort `#logPurchaseSort` (Oldest/Newest/Category A-Z/Value) dan badge "Bank Fee" di baris yang relevan.
+  - Belum dites user. Setelah dites & lebur ke §4/§6 (gabung dengan entri Selling di atas jadi satu bagian
+    "Transaction Details" yang utuh, hapus semua tag "BELUM DITES").
+
 ## 9. Cara lanjut di sesi baru
 1. Upload PROJECT_NOTES.md ini + hanya file kode yang relevan (Sales: `transaction_content.php` + `ajax/` terkait;
    Logistic: `logistic_content.php` + `list_logistic_movements.php`/`list_logistics.php`; Investor:
