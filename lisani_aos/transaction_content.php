@@ -1603,6 +1603,33 @@ $currentYear     = date('Y');
   </div>
 </div>
 
+<!-- Disbursement — Storage Cost picker (21 Dec 2026, user request): opened
+     automatically when Disbursement Category = STORAGE COST is selected on
+     the Details step. Lists every outstanding Storage Cost period/bill
+     across all products under the Activity Code already chosen, scoped by
+     ajax/list_storage_cost_payable.php. Checking a row + confirming an
+     amount (defaults to the full remaining balance, editable down for a
+     partial payment) builds disbState.storageCostSelections and
+     auto-fills Transaction Purpose; sent to create_disbursement.php as
+     `storage_cost_payments` at Save time. -->
+<div class="modal-overlay" id="disbScPickerOverlay" style="display:none;">
+  <div class="modal" style="max-width:520px;">
+    <div class="modal-header">
+      <div class="modal-title">Storage Cost — Select what to pay</div>
+    </div>
+    <div class="modal-body">
+      <div class="empty-sub" style="margin-bottom:var(--space-2);">Outstanding Storage Cost for this Activity Code. Check a row to include it; the amount defaults to the full remaining balance but can be lowered for a partial payment.</div>
+      <div id="disbScPickerList" style="max-height:420px; overflow-y:auto;"></div>
+      <div class="empty-sub" id="disbScPickerTotal" style="margin-top:var(--space-2); font-weight:600;"></div>
+      <div class="empty-sub" id="disbScPickerError" style="display:none; color:var(--danger);"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" id="btnDisbScPickerBack">Back</button>
+      <button type="button" class="btn btn-primary" id="btnDisbScPickerConfirm">Confirm</button>
+    </div>
+  </div>
+</div>
+
 <!-- Disbursement — Field Picker: opens automatically right after a document
      is uploaded/rendered, and again after each field is scanned, so the
      user works through the field list one at a time without hunting for
@@ -2242,6 +2269,7 @@ $currentYear     = date('Y');
     deleteActivityCodeOverlay, itemPriceAddOverlay, itemPriceReverifyOverlay,
     itemPriceEditOverlay, itemPriceDeleteOverlay,
     txnCategoryOverlay, disbDepartmentOverlay, disbActivityOverlay, disbDetailsOverlay, disbManageCategoryOverlay,
+    document.getElementById('disbScPickerOverlay'),
     capFieldPickerOverlay, stProductOverlay, stPriceOverlay, stStockSourceOverlay, stConfirmOverlay,
     stOrderModeOverlay, stOrderPickOverlay, stDriverWarnOverlay,
     bkPriceOverlay, bkApplyCreditOverlay, bkConfirmOverlay, bkReleaseOverlay, bkReleaseConfirmOverlay,
@@ -2386,10 +2414,14 @@ $currentYear     = date('Y');
         hide(disbActivityOverlay);
         hide(disbDetailsOverlay);
         hide(disbManageCategoryOverlay);
+        hide(document.getElementById('disbScPickerOverlay'));
         hide(capFieldPickerOverlay);
         if (typeof resetSalesForm === 'function') resetSalesForm();
         disbState = { department_key: null, department_label: null, activity_id: null,
-          activity_name: null, activity_code: null, category_id: null, cashflow: null, purpose: '' };
+          activity_name: null, activity_code: null, category_id: null, cashflow: null, purpose: '',
+          storageCostSelections: null, storageCostTotal: 0 };
+        if (document.getElementById('disbCashflow')) { document.getElementById('disbCashflow').disabled = false; }
+        disbCashflowPrevValue = null;
         if (typeof resetCaptureForm === 'function') resetCaptureForm();
         if (typeof resetPayCaptureForm === 'function') resetPayCaptureForm();
       }
@@ -2429,7 +2461,8 @@ $currentYear     = date('Y');
   // --- Disbursement wizard state (reset whenever the wizard is abandoned,
   // see the "left the Transactions section" branch above too) ---
   var disbState = { department_key: null, department_label: null, activity_id: null,
-    activity_name: null, activity_code: null, category_id: null, cashflow: null, purpose: '' };
+    activity_name: null, activity_code: null, category_id: null, cashflow: null, purpose: '',
+    storageCostSelections: null, storageCostTotal: 0 };
 
   document.getElementById('btnCategoryDisbursement').addEventListener('click', function () {
     hide(txnCategoryOverlay);
@@ -2552,9 +2585,24 @@ $currentYear     = date('Y');
     disbCategorySelect.appendChild(addOpt);
     if (selectedId) { disbCategorySelect.value = String(selectedId); }
     if (disbCategorySelect.selectedIndex < 0) { disbCategorySelect.value = ''; }
+    // Coming back with STORAGE COST already selected (Back/forward through
+    // the wizard) — lock Cashflow again, but DON'T reopen the picker; the
+    // previous selections are still sitting in disbState.storageCostSelections.
+    if (disbSelectedCategoryIsStorageCost()) {
+      if (disbCashflowPrevValue === null) { disbCashflowPrevValue = disbCashflowSelect.value; }
+      disbCashflowSelect.value = 'outflow';
+      disbCashflowSelect.disabled = true;
+    } else if (disbCashflowSelect) {
+      disbCashflowSelect.disabled = false;
+    }
   }
 
-  function loadDisbCategories(selectedId) {
+  // onLoaded (optional): called after a SUCCESSFUL fillDisbCategories, e.g.
+  // so a caller that jumped straight to the Details step (Storage Cost ->
+  // Disbursement shortcut from Logistic List, see
+  // window.aosOpenStorageCostDisbursement below) can select a specific
+  // category once the <option> list actually exists.
+  function loadDisbCategories(selectedId, onLoaded) {
     var errBox = document.getElementById('disbDetailsError');
     document.getElementById('disbNewCategoryGroup').style.display = 'none';
     fetch('ajax/list_disbursement_categories.php')
@@ -2567,6 +2615,7 @@ $currentYear     = date('Y');
           return;
         }
         fillDisbCategories(res.data, selectedId);
+        if (typeof onLoaded === 'function') onLoaded();
       })
       .catch(function () {
         fillDisbCategories([], null);
@@ -2584,6 +2633,281 @@ $currentYear     = date('Y');
       nameEl.value = '';
       nameEl.focus();
     }
+    disbHandleCategoryChange();
+  });
+
+  // --- Storage Cost link (21 Dec 2026, user request) ---
+  // Selecting the "STORAGE COST" category (seeded by
+  // migration_storage_cost_disbursements.sql; matched by NAME, not a
+  // hardcoded id, since ids aren't portable across installs) forces
+  // Cashflow Type to Cash Outflows (disabled, can't be changed back while
+  // this category is picked) and opens the Storage Cost picker fly window,
+  // scoped to the Activity Code already chosen in the previous step
+  // (disbState.activity_id). Confirming the picker fills Transaction
+  // Purpose automatically and stashes the chosen periods in
+  // disbState.storageCostSelections, sent to create_disbursement.php as
+  // `storage_cost_payments` at Save time (see btnCapSave below).
+  var disbCashflowSelect = document.getElementById('disbCashflow');
+  var disbCashflowPrevValue = null;
+
+  function disbSelectedCategoryIsStorageCost() {
+    var opt = disbCategorySelect.options[disbCategorySelect.selectedIndex];
+    return !!opt && opt.textContent.trim().toUpperCase() === 'STORAGE COST';
+  }
+
+  function disbHandleCategoryChange() {
+    if (disbSelectedCategoryIsStorageCost()) {
+      if (disbCashflowPrevValue === null) { disbCashflowPrevValue = disbCashflowSelect.value; }
+      disbCashflowSelect.value = 'outflow';
+      disbCashflowSelect.disabled = true;
+      disbOpenStorageCostPicker();
+    } else {
+      disbCashflowSelect.disabled = false;
+      if (disbCashflowPrevValue !== null) {
+        disbCashflowSelect.value = disbCashflowPrevValue;
+        disbCashflowPrevValue = null;
+      }
+      disbState.storageCostSelections = null;
+    }
+  }
+
+  var scPickerAllItems = [];   // raw items from list_storage_cost_payable.php
+  var scPickerChosen = {};     // "logisticId|batchType|batchRefId|periodIndex" -> { item, amount }
+
+  function scPickerKey(it) {
+    return it.logistic_id + '|' + it.batch_type + '|' + it.batch_ref_id + '|' + it.period_index;
+  }
+
+  function disbOpenStorageCostPicker() {
+    var listEl = document.getElementById('disbScPickerList');
+    var errEl = document.getElementById('disbScPickerError');
+    var totalEl = document.getElementById('disbScPickerTotal');
+    errEl.style.display = 'none';
+    listEl.innerHTML = '<div class="empty-sub">Loading\u2026</div>';
+    totalEl.textContent = '';
+    scPickerAllItems = [];
+    // Keep previously-confirmed selections (coming back to re-edit) so the
+    // user doesn't lose their picks just by reopening the picker.
+    scPickerChosen = {};
+    (disbState.storageCostSelections || []).forEach(function (s) {
+      scPickerChosen[s.logistic_id + '|' + s.batch_type + '|' + s.batch_ref_id + '|' + s.period_index] = s;
+    });
+    hide(disbDetailsOverlay);
+    show(disbScPickerOverlay);
+
+    fetch('ajax/list_storage_cost_payable.php?activity_id=' + encodeURIComponent(disbState.activity_id))
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (!res.ok) {
+          listEl.innerHTML = '';
+          errEl.textContent = res.message || 'Failed to load Storage Cost.';
+          errEl.style.display = 'block';
+          return;
+        }
+        scPickerAllItems = res.data.items || [];
+        scRenderPicker();
+      })
+      .catch(function () {
+        listEl.innerHTML = '';
+        errEl.textContent = 'Connection error while loading Storage Cost.';
+        errEl.style.display = 'block';
+      });
+  }
+
+  function scPickerUpdateTotal() {
+    var total = 0;
+    Object.keys(scPickerChosen).forEach(function (k) { total += scPickerChosen[k].amount; });
+    document.getElementById('disbScPickerTotal').textContent =
+      total > 0 ? ('Total selected: ' + formatIDR(total)) : '';
+  }
+
+  function scRenderPicker() {
+    var listEl = document.getElementById('disbScPickerList');
+    listEl.innerHTML = '';
+    if (!scPickerAllItems.length) {
+      listEl.innerHTML = '<div class="empty-state">No outstanding Storage Cost for this Activity Code.</div>';
+      scPickerUpdateTotal();
+      return;
+    }
+    scPickerAllItems.forEach(function (it) {
+      var key = scPickerKey(it);
+      var existing = scPickerChosen[key];
+
+      var row = document.createElement('div');
+      row.className = 'card';
+      row.style.cssText = 'padding:10px 12px; margin-bottom:8px;';
+
+      var top = document.createElement('div');
+      top.style.cssText = 'display:flex; align-items:center; gap:8px;';
+
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = !!existing;
+
+      var labelWrap = document.createElement('div');
+      labelWrap.style.flex = '1';
+      var nameLine = document.createElement('div');
+      nameLine.textContent = it.product_name + ' \u2014 ' + it.label;
+      var subLine = document.createElement('div');
+      subLine.className = 'empty-sub';
+      subLine.textContent = it.date_range + ' \u00b7 Remaining: ' + formatIDR(it.remaining) +
+        (it.paid_so_far > 0 ? ' (of ' + formatIDR(it.total_cost) + ', ' + formatIDR(it.paid_so_far) + ' already paid)' : '');
+      labelWrap.appendChild(nameLine);
+      labelWrap.appendChild(subLine);
+
+      var amtInput = document.createElement('input');
+      amtInput.type = 'text';
+      amtInput.className = 'input input-number-comma';
+      amtInput.style.width = '140px';
+      amtInput.placeholder = 'Amount';
+      amtInput.value = existing ? fmtPlainAmount(existing.amount) : fmtPlainAmount(it.remaining);
+      amtInput.disabled = !cb.checked;
+
+      function commit() {
+        if (!cb.checked) {
+          delete scPickerChosen[key];
+          scPickerUpdateTotal();
+          return;
+        }
+        var amt = parseNumberInput(amtInput.value);
+        if (isNaN(amt) || amt <= 0) amt = it.remaining;
+        if (amt > it.remaining) amt = it.remaining;
+        amtInput.value = fmtPlainAmount(amt);
+        scPickerChosen[key] = {
+          logistic_id: it.logistic_id, batch_type: it.batch_type, batch_ref_id: it.batch_ref_id,
+          period_index: it.period_index, amount: amt,
+          label: it.product_name + ' \u2014 ' + it.label, date_range: it.date_range
+        };
+        scPickerUpdateTotal();
+      }
+
+      cb.addEventListener('change', function () {
+        amtInput.disabled = !cb.checked;
+        if (cb.checked && !amtInput.value) amtInput.value = fmtPlainAmount(it.remaining);
+        commit();
+      });
+      amtInput.addEventListener('change', commit);
+
+      top.appendChild(cb);
+      top.appendChild(labelWrap);
+      top.appendChild(amtInput);
+      row.appendChild(top);
+      listEl.appendChild(row);
+    });
+    scPickerUpdateTotal();
+  }
+
+  document.getElementById('btnDisbScPickerBack').addEventListener('click', function () {
+    hide(disbScPickerOverlay);
+    // Going back drops the whole Storage Cost category pick (there's
+    // nothing sensible to fall back to) — same as picking another category.
+    disbCategorySelect.value = '';
+    disbHandleCategoryChange();
+    show(disbDetailsOverlay);
+  });
+
+  // --- Storage Cost -> Disbursement shortcut from Logistic List (21 Dec
+  // 2026, user request) ---
+  // logistic_content.php's Storage Cost card (logDetailOverlay) lets the
+  // user tick several periods/bills of ONE product and calls this global
+  // entry point with { activity_id, preselect: [...] } — preselect items
+  // use the EXACT same shape as disbState.storageCostSelections (logistic_id,
+  // batch_type, batch_ref_id, period_index, amount, label, date_range), so
+  // they're just handed straight to it and the picker (opened below) reuses
+  // them as its starting scPickerChosen with zero extra plumbing. Both
+  // *_content.php are separate IIFEs sharing nothing but `window` (see
+  // PROJECT_NOTES.md §3, all sections are one page, shown/hidden via
+  // footer.php's [data-target] switcher) — so this jumps to the Transactions
+  // section the SAME way a sidebar click would (simulated .click() on the
+  // matching [data-target] element), then waits one tick (setTimeout 0) so
+  // this runs AFTER the section's own "just switched in -> reset to entry
+  // fly window" MutationObserver handler (see the `observer` above) instead
+  // of racing it — that handler's showOnlyView()/show(entryOverlay) would
+  // otherwise stack right on top of what this sets up.
+  window.aosOpenStorageCostDisbursement = function (opts) {
+    opts = opts || {};
+    var preselect = opts.preselect || [];
+    var navEl = document.querySelector('[data-target="transactions"]');
+    if (navEl) { navEl.click(); }
+
+    setTimeout(function () {
+      function proceed(a) {
+        disbState.department_key = a.department_key;
+        disbState.department_label = a.department || a.department_key;
+        disbState.activity_id = a.id;
+        disbState.activity_name = a.activity_name;
+        disbState.activity_code = a.activity_code;
+        disbState.cashflow = a.cashflow;
+        disbState.storageCostSelections = preselect.length ? preselect : null;
+        var preselectTotal = 0;
+        for (var i = 0; i < preselect.length; i++) { preselectTotal += preselect[i].amount; }
+        disbState.storageCostTotal = preselectTotal;
+
+        hide(entryOverlay);
+        hide(passwordOverlay);
+        hide(disbDepartmentOverlay);
+        hide(disbActivityOverlay);
+        document.getElementById('disbSelectedActivityLabel').value = a.activity_code + ' \u2014 ' + a.activity_name;
+        document.getElementById('disbCashflow').value = a.cashflow;
+        document.getElementById('disbPurpose').value = '';
+        document.getElementById('disbDetailsError').style.display = 'none';
+        show(disbDetailsOverlay);
+
+        loadDisbCategories(null, function () {
+          var opts2 = disbCategorySelect.options;
+          var scOption = null;
+          for (var j = 0; j < opts2.length; j++) {
+            if (opts2[j].textContent.trim().toUpperCase() === 'STORAGE COST') { scOption = opts2[j]; break; }
+          }
+          if (scOption) {
+            disbCategorySelect.value = scOption.value;
+            disbHandleCategoryChange(); // locks Cashflow + opens the picker, which reads disbState.storageCostSelections above as its starting selection
+          }
+        });
+      }
+
+      if (typeof activityListCache !== 'undefined' && activityListCache && activityListCache.length) {
+        var found = null;
+        for (var k = 0; k < activityListCache.length; k++) {
+          if (String(activityListCache[k].id) === String(opts.activity_id)) { found = activityListCache[k]; break; }
+        }
+        if (found) { proceed(found); }
+      } else {
+        loadActivityList().then(function () {
+          var found2 = null;
+          for (var m = 0; m < (activityListCache || []).length; m++) {
+            if (String(activityListCache[m].id) === String(opts.activity_id)) { found2 = activityListCache[m]; break; }
+          }
+          if (found2) { proceed(found2); }
+        });
+      }
+    }, 0);
+  };
+
+  document.getElementById('btnDisbScPickerConfirm').addEventListener('click', function () {
+    var errEl = document.getElementById('disbScPickerError');
+    var selections = Object.keys(scPickerChosen).map(function (k) { return scPickerChosen[k]; });
+    if (!selections.length) {
+      errEl.textContent = 'Select at least one Storage Cost period to pay.';
+      errEl.style.display = 'block';
+      return;
+    }
+    errEl.style.display = 'none';
+    disbState.storageCostSelections = selections;
+    // Auto-build the Transaction Purpose in English, from the periods
+    // actually picked — this REPLACES manual typing for this category
+    // (user request): "STORAGE COST FOR <product> - <batch/period label>
+    // (<date range>)", one clause per selection, joined with "; ".
+    var purposeText = 'STORAGE COST FOR ' + selections.map(function (s) {
+      return s.label + ' (' + s.date_range + ')';
+    }).join('; ');
+    if (purposeText.length > 255) purposeText = purposeText.substring(0, 255);
+    document.getElementById('disbPurpose').value = purposeText.toUpperCase();
+    var total = 0;
+    selections.forEach(function (s) { total += s.amount; });
+    disbState.storageCostTotal = total;
+    hide(disbScPickerOverlay);
+    show(disbDetailsOverlay);
   });
 
   document.getElementById('btnDisbAddCategory').addEventListener('click', function () {
@@ -2733,11 +3057,24 @@ $currentYear     = date('Y');
       errBox.style.display = 'block';
       return;
     }
+    if (disbSelectedCategoryIsStorageCost() && !(disbState.storageCostSelections && disbState.storageCostSelections.length)) {
+      errBox.textContent = 'Select at least one Storage Cost period to pay.';
+      errBox.style.display = 'block';
+      return;
+    }
     disbState.cashflow = document.getElementById('disbCashflow').value;
     disbState.category_id = parseInt(catVal, 10);
     disbState.purpose = purpose.toUpperCase();
     hide(disbDetailsOverlay);
     resetCaptureForm();
+    if (disbState.storageCostSelections && disbState.storageCostSelections.length) {
+      // Pre-fill the Transaction Amount with the sum confirmed in the
+      // picker — this IS the money being paid out, nothing to OCR/guess.
+      // Still editable/re-scannable like any other capAmount value; the
+      // Save step below re-checks it matches the Storage Cost total.
+      capAmount.value = fmtPlainAmount(disbState.storageCostTotal || 0);
+      recalcCapAmountPreview();
+    }
     showOnlyView(viewDisbursementCapture);
   });
 
@@ -4276,11 +4613,30 @@ $currentYear     = date('Y');
       return;
     }
 
+    // Storage Cost link: the NET amount actually being saved must still
+    // match what was confirmed in the picker — if the user rescanned/edited
+    // the Amount field afterwards and it no longer adds up, stop here
+    // rather than silently saving a mismatched allocation (server re-checks
+    // this too, this is just a friendlier earlier error).
+    if (disbState.storageCostSelections && disbState.storageCostSelections.length) {
+      if (Math.abs(amount - (disbState.storageCostTotal || 0)) > 1) {
+        errBox.textContent = 'Transaction Amount (' + fmtPlainAmount(amount) + ') no longer matches the Storage Cost total selected (' +
+          fmtPlainAmount(disbState.storageCostTotal || 0) + '). Reopen the Storage Cost picker or adjust the amount.';
+        errBox.style.display = 'block';
+        return;
+      }
+    }
+
     var payload = new FormData();
     payload.append('activity_id', disbState.activity_id);
     payload.append('cashflow_type', disbState.cashflow);
     payload.append('category_id', disbState.category_id);
     payload.append('transaction_purpose', disbState.purpose);
+    if (disbState.storageCostSelections && disbState.storageCostSelections.length) {
+      payload.append('storage_cost_payments', JSON.stringify(disbState.storageCostSelections.map(function (s) {
+        return { logistic_id: s.logistic_id, batch_type: s.batch_type, batch_ref_id: s.batch_ref_id, period_index: s.period_index, amount: s.amount };
+      })));
+    }
     payload.append('transaction_date', document.getElementById('capDate').value);
     payload.append('source_bank', document.getElementById('capSourceBank').value);
     payload.append('destination_bank', document.getElementById('capDestBank').value);

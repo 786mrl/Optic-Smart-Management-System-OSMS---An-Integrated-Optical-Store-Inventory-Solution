@@ -779,6 +779,95 @@ Perlu konfirmasi keputusan:
   ekstensi Microsoft 2010); belum ada pengujian batas performa untuk dokumen sangat panjang/padat teks per halaman.
 
 ## Log terbaru
+- (21 Des 2026, BELUM DITES) **Storage Cost → Disbursement link** (poin #6 §8 lama, sekarang
+  dikerjakan). Tabel baru `storage_cost_disbursements` (ledger, 1 baris per periode/bill yang
+  dibayar, partial payment DIPERBOLEHKAN — migration `sql/migration_storage_cost_disbursements.sql`,
+  migration ini juga seed kategori `disbursement_categories` **"STORAGE COST"** kalau belum ada).
+  Satu disbursement BOLEH mencakup beberapa periode/produk sekaligus (selama 1 activity code) —
+  keputusan user 21 Des 2026.
+  - Akses dari **Transaction → Disbursement**: di step Details (`disbDetailsOverlay`), memilih
+    Disbursement Category = STORAGE COST (dicocokkan by NAME, bukan id hardcode) otomatis
+    mengunci Cashflow Type ke Cash Outflows (select di-disable) dan membuka fly window baru
+    `disbScPickerOverlay` (checklist semua Storage Cost yang masih ada sisa tagihan untuk
+    Activity Code yang sudah dipilih, endpoint baru `ajax/list_storage_cost_payable.php`).
+    Centang + jumlah (default = sisa penuh, bisa diturunkan utk partial) → Confirm → Transaction
+    Purpose otomatis digenerate (Inggris, daftar produk+periode+tanggal yang dibayar) dan
+    Transaction Amount step capture di-prefill dari total yang dipilih.
+  - Akses dari **Logistic List** (fly window `logDetailOverlay`, card Storage Cost): tiap baris
+    periode (Variable & Fixed/recurring) dan baris One-Time sekarang punya checkbox (hanya kalau
+    `cost > 0`), ditampung di `scPaySelection` (direset tiap ganti produk/tab). Bar **"Pay
+    Selected → Disbursement"** muncul di bawah daftar batch, menampilkan jumlah+total terpilih.
+    Diklik → verifikasi ulang sisa tagihan ke `ajax/list_storage_cost_payable.php` (baris yang
+    sudah lunas duluan di tab lain otomatis didrop + diberi tahu user), lalu panggil
+    `window.aosOpenStorageCostDisbursement({activity_id, preselect})` — fungsi global baru di
+    `transaction_content.php` (kedua `*_content.php` ini IIFE terpisah, jembatannya cuma
+    `window`, lihat PROJECT_NOTES.md §3 soal 1 halaman + `footer.php` show/hide). Fungsi ini
+    pindah ke section Transactions dengan cara PERSIS klik sidebar (`[data-target="transactions"]`
+    `.click()`), lalu `setTimeout(fn, 0)` supaya jalan SESUDAH `MutationObserver` bawaan section
+    Transactions (yang auto-reset ke `entryOverlay` tiap kali section itu baru kelihatan) selesai
+    — kalau tidak, race: hasil setup kita ketimpa reset itu. Begitu section tampil: lompat
+    LANGSUNG ke step Details (skip Department & Activity Code, karena `logistics.activity_id`
+    sudah pasti), auto-pilih kategori STORAGE COST, lalu buka picker yang sudah tercentang sesuai
+    `preselect` (dibaca dari `disbState.storageCostSelections`, field baru `onLoaded` callback di
+    `loadDisbCategories()` dipakai supaya proses nunggu `<option>` kategori selesai dimuat dulu
+    sebelum auto-select). Picker tetap bisa dipakai nambah periode dari produk LAIN di activity
+    code yang sama (perilaku biasa, tidak berubah).
+  - `ajax/create_disbursement.php` diperluas: field POST baru `storage_cost_payments` (JSON
+    array), divalidasi ulang dari NOL di server (panggil fungsi `storage_cost_helper.php` yang
+    sama persis dengan `get_storage_cost.php`/`list_storage_cost_payable.php` — tidak percaya
+    angka client), total alokasi WAJIB = `amount` (NET, toleransi Rp1 pembulatan), tiap periode
+    dicek tidak melebihi sisa tagihannya saat itu (race/stale picker), lalu insert ke
+    `storage_cost_disbursements` dalam transaction yang sama dgn insert `transactions`/
+    `transaction_disbursements`.
+  - Belum dites user. Perlu: jalankan `sql/migration_storage_cost_disbursements.sql`, copy file
+    baru `ajax/list_storage_cost_payable.php`, replace `ajax/create_disbursement.php` dan
+    `transaction_content.php`, lalu test end-to-end (pilih activity code dgn Storage Cost
+    outstanding → kategori STORAGE COST → pilih 1-2 periode beda produk → partial 1 periode →
+    Save → cek `storage_cost_disbursements` + sisa tagihan di Logistic List berkurang).
+
+- (21 Des 2026, BELUM DITES) Storage Cost — kategori **Fixed Amount** (poin #3 user, sebelumnya
+  placeholder) sekarang punya 2 sub-mode, dipilih user saat pertama kali pilih kategori Fixed
+  (tombol "One-Time Total" / "Per Period"), disimpan di `storage_cost_configs.fixed_mode`
+  (kolom baru, migration `sql/migration_storage_cost_fixed.sql`):
+  - **One-Time Total** (`fixed_mode='one_time'`): satu nilai flat per BATCH (initial & tiap
+    defective-return batch dihitung terpisah, sama seperti Variable), dibayar sekali untuk
+    seluruh masa simpan batch itu — bukan per periode. "Selesai"-nya tetap mengacu ke remaining
+    qty batch (pakai `sc_find_depletion_date()`, helper baru): begitu movement keluar bikin
+    remaining batch itu = 0, ditandai "Depleted" dgn tanggalnya; kalau belum 0 sampai hari ini,
+    ditandai "Ongoing".
+  - **Per Period** (`fixed_mode='recurring'`): pola batch & periode PERSIS seperti Variable
+    (anchor date, `period_days`, berhenti saat qty=0 ATAU periode berikutnya jatuh di masa
+    depan — pakai fix bug 2191 yang sama), bedanya cost tiap periode BUKAN qty×rate melainkan
+    1 nilai flat (default = `storage_cost_configs.fixed_amount`) yang **bisa ditimpa manual per
+    periode** (klik angka cost di satu periode → overlay baru "Edit Period Amount" → simpan).
+    Override disimpan di `storage_cost_period_overrides.amount_override` (kolom baru, migration
+    sama) — tabel ini sekarang menyimpan 2 jenis override per baris periode: `start_date`
+    (sudah ada, dipakai Variable+Fixed) dan `amount_override` (baru, dipakai Fixed/recurring
+    saja). Edit tanggal TIDAK menghapus override nominal yang sudah ada & sebaliknya —
+    `update_storage_cost_period.php` pakai `COALESCE` di `ON DUPLICATE KEY UPDATE` supaya field
+    yang tidak dikirim pada request itu tidak ikut ter-reset ke NULL.
+  - Ganti sub-mode (one_time ↔ recurring) setelah sudah ada data tersimpan diperlakukan SAMA
+    seperti ganti kategori: reverify password + hapus semua `storage_cost_period_overrides`
+    untuk produk itu (`save_storage_cost_config.php`, kondisi `$isSwitch` diperluas).
+  - DB: jalankan `sql/migration_storage_cost_fixed.sql` (2 `ALTER TABLE`, aman dijalankan
+    setelah migration pertama `migration_storage_cost.sql`; kalau diulang & kolom sudah ada,
+    MySQL akan error "Duplicate column name" di baris itu saja — boleh diabaikan, lanjut baris
+    berikutnya).
+  - Sudah divalidasi lewat `php -l` semua file + simulasi manual perhitungan periode (recurring
+    tanpa override, recurring dengan 1 periode di-override, dan deteksi tanggal habis untuk
+    one-time) — semua hasil sesuai ekspektasi. BELUM dites user end-to-end di browser.
+
+- (21 Des 2026, FIX) Storage Cost — bug "periode cost sampai tahun 2191": `sc_build_periods()`
+  (`ajax/storage_cost_helper.php`) dulu cuma berhenti kalau qty sisa batch = 0. Kalau barangnya
+  belum pernah ada pengeluaran lagi (atau tidak akan pernah habis), qty sisa itu tidak pernah
+  jadi 0, jadi loop jalan sampai batas pengaman 2000 iterasi (2000 × 30 hari ≈ 164 tahun) —
+  itu yang kelihatan sebagai periode nyambung sampai ~2191. Fix: loop sekarang juga berhenti
+  begitu tanggal MULAI periode berikutnya sudah lewat hari ini (`today`) — periode terakhir
+  yang dibuat jadi periode "berjalan" (field baru `is_ongoing: true` di tiap periode, tampil
+  sbg "(Ongoing)" di label bulan pada UI). Sudah divalidasi lewat `php -l` + simulasi manual
+  (skenario tanpa pengeluaran sama sekali → berhenti wajar di periode bulan ini, bukan lanjut
+  ke tahun-tahun depan). Belum dites user end-to-end di browser.
+
 - (10 Des 2026, BELUM DITES) Storage Cost — card ke-5 di `logDetailOverlay` (Logistic → List →
   detail per produk), di bawah Transaction Details. Hanya muncul kalau `incoming_date` sudah
   diisi. 3 jenis: None (aman) / Variable (ada aturan, lihat di bawah) / Fixed (placeholder,
@@ -821,7 +910,8 @@ Perlu konfirmasi keputusan:
   - Belum dites user. Perlu: jalankan `sql/migration_storage_cost.sql`, copy 5 file baru di
     `ajax/`, lalu test end-to-end (pilih kategori → isi rate → cek angka periode → coba geser
     tanggal 1 periode → cek kategori Fixed placeholder → coba switch kategori utk lihat reverify+wipe).
-  - Belum dibangun: Fixed amount per-periode breakdown (poin #3), kait ke Disbursement (poin #6).
+  - Fixed amount per-periode breakdown (poin #3) sudah dibangun 21 Des 2026, lihat entri di
+    atas. Yang masih tersisa: kait ke Disbursement (poin #6).
   - (tambahan sore 10 Des 2026) Tombol **Reset** (btn-danger, di bawah "Change Category" di
     ketiga view None/Variable/Fixed) — beda dari Change Category: langsung mengembalikan
     produk itu ke status belum-dikonfigurasi sama sekali (`cost_type` NULL lagi, baris

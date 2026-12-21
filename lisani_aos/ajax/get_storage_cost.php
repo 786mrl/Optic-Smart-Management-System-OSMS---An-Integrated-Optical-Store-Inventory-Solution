@@ -54,7 +54,7 @@ try {
     $hasIncomingDate = $product['incoming_date'] !== null;
 
     $st = $lisani_conn->prepare(
-        'SELECT cost_type, storage_name, rate_amount, rate_unit, period_days, fixed_amount
+        'SELECT cost_type, fixed_mode, storage_name, rate_amount, rate_unit, period_days, fixed_amount
          FROM storage_cost_configs WHERE logistic_id = ? LIMIT 1'
     );
     $st->bind_param('i', $logisticId);
@@ -63,6 +63,7 @@ try {
     $st->close();
 
     $costType   = $cfg['cost_type']   ?? null;
+    $fixedMode  = $cfg['fixed_mode']  ?? null;
     $periodDays = $cfg ? (int) $cfg['period_days'] : 30;
 
     $data = [
@@ -73,6 +74,7 @@ try {
         'has_incoming_date'        => $hasIncomingDate,
         'configured'               => $costType !== null,
         'cost_type'                => $costType,
+        'fixed_mode'               => $fixedMode,
         'storage_name'             => $cfg['storage_name'] ?? null,
         'rate_amount'              => $cfg && $cfg['rate_amount'] !== null ? (float) $cfg['rate_amount'] : null,
         'rate_unit'                => $cfg['rate_unit'] ?? null,
@@ -82,23 +84,29 @@ try {
         'grand_total_cost'         => 0.0,
     ];
 
-    if ($hasIncomingDate && $costType === 'variable' && $cfg['rate_amount'] !== null && $cfg['rate_unit'] !== null) {
-        // Load all saved period-start overrides for this logistic, keyed by
-        // "batch_type:batch_ref_id" -> [period_index => start_date].
-        $overridesByBatch = [];
-        $ov = $lisani_conn->prepare(
-            'SELECT batch_type, batch_ref_id, period_index, start_date
-             FROM storage_cost_period_overrides WHERE logistic_id = ?'
-        );
-        $ov->bind_param('i', $logisticId);
-        $ov->execute();
-        $ovRes = $ov->get_result();
-        while ($r = $ovRes->fetch_assoc()) {
-            $key = $r['batch_type'] . ':' . $r['batch_ref_id'];
-            $overridesByBatch[$key][(int) $r['period_index']] = $r['start_date'];
-        }
-        $ov->close();
+    // Load all saved period overrides for this logistic (start_date, and --
+    // Fixed/recurring only -- a per-period amount override), keyed by
+    // "batch_type:batch_ref_id" -> [period_index => {start_date, amount}].
+    // Built once and reused by both the Variable and Fixed/recurring
+    // builders below.
+    $overridesByBatch = [];
+    $ov = $lisani_conn->prepare(
+        'SELECT batch_type, batch_ref_id, period_index, start_date, amount_override
+         FROM storage_cost_period_overrides WHERE logistic_id = ?'
+    );
+    $ov->bind_param('i', $logisticId);
+    $ov->execute();
+    $ovRes = $ov->get_result();
+    while ($r = $ovRes->fetch_assoc()) {
+        $key = $r['batch_type'] . ':' . $r['batch_ref_id'];
+        $overridesByBatch[$key][(int) $r['period_index']] = [
+            'start_date' => $r['start_date'],
+            'amount'     => $r['amount_override'] !== null ? (float) $r['amount_override'] : null,
+        ];
+    }
+    $ov->close();
 
+    if ($hasIncomingDate && $costType === 'variable' && $cfg['rate_amount'] !== null && $cfg['rate_unit'] !== null) {
         $grandTotal = 0.0;
         foreach ($derived['batches'] as $i => $batch) {
             $key = $batch['batch_type'] . ':' . $batch['batch_ref_id'];
@@ -124,6 +132,56 @@ try {
                 'start_date'   => $batch['start_date'],
                 'periods'      => $periods,
                 'total_cost'   => round($batchTotal, 2),
+            ];
+        }
+        $data['grand_total_cost'] = round($grandTotal, 2);
+    } elseif ($hasIncomingDate && $costType === 'fixed' && $fixedMode === 'recurring' && $cfg['fixed_amount'] !== null) {
+        $grandTotal = 0.0;
+        foreach ($derived['batches'] as $i => $batch) {
+            $key = $batch['batch_type'] . ':' . $batch['batch_ref_id'];
+            $periods = sc_build_fixed_recurring_periods(
+                $derived['batches'],
+                $derived['events'],
+                $i,
+                $periodDays,
+                $overridesByBatch[$key] ?? [],
+                (float) $cfg['fixed_amount']
+            );
+            $batchTotal = 0.0;
+            foreach ($periods as $p) { $batchTotal += (float) ($p['cost'] ?? 0); }
+            $grandTotal += $batchTotal;
+
+            $data['batches'][] = [
+                'batch_type'   => $batch['batch_type'],
+                'batch_ref_id' => $batch['batch_ref_id'],
+                'label'        => $batch['label'],
+                'start_date'   => $batch['start_date'],
+                'periods'      => $periods,
+                'total_cost'   => round($batchTotal, 2),
+            ];
+        }
+        $data['grand_total_cost'] = round($grandTotal, 2);
+    } elseif ($hasIncomingDate && $costType === 'fixed' && $fixedMode === 'one_time' && $cfg['fixed_amount'] !== null) {
+        $today = (new DateTime('today'))->format('Y-m-d');
+        $grandTotal = 0.0;
+        foreach ($derived['batches'] as $i => $batch) {
+            $depletedOn = sc_find_depletion_date($derived['batches'], $derived['events'], $batch['bucket'], $i, $today);
+            $cost = round((float) $cfg['fixed_amount'], 2);
+            $grandTotal += $cost;
+
+            $data['batches'][] = [
+                'batch_type'   => $batch['batch_type'],
+                'batch_ref_id' => $batch['batch_ref_id'],
+                'label'        => $batch['label'],
+                'start_date'   => $batch['start_date'],
+                'one_time'     => [
+                    'start_date'   => $batch['start_date'],
+                    'depleted_on'  => $depletedOn,
+                    'is_ongoing'   => $depletedOn === null,
+                    'cost'         => $cost,
+                ],
+                'periods'      => [],
+                'total_cost'   => $cost,
             ];
         }
         $data['grand_total_cost'] = round($grandTotal, 2);

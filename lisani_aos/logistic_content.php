@@ -893,6 +893,27 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
   </div>
 </div>
 
+<!-- Storage Cost: edit one period's flat amount (Fixed/Per Period sub-mode
+     only, 21 Dec 2026). Opened by clicking a period's cost figure in the
+     Storage Cost card. No password gate (see update_storage_cost_period.php). -->
+<div class="modal-overlay" id="scPeriodAmountOverlay" style="display:none;">
+  <div class="modal">
+    <div class="modal-header"><div class="modal-title">Edit Period Amount</div></div>
+    <div class="modal-body">
+      <div class="empty-sub" style="margin-bottom:var(--space-2);">Only this one period's amount changes — every other period keeps the default fixed amount unless it is also edited.</div>
+      <div class="form-group">
+        <div class="label">Amount (IDR)</div>
+        <input type="text" inputmode="decimal" class="input input-number-comma" id="scPeriodAmountInput">
+      </div>
+      <div class="empty-sub" id="scPeriodAmountError" style="display:none; color:var(--danger);"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" id="btnScPeriodAmountCancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="btnScPeriodAmountSave">Save</button>
+    </div>
+  </div>
+</div>
+
 <!-- Selling detail fly window — opened by clicking the Selling row in the
      Transaction Details card. Per-transaction breakdown for this ONE
      product, across ALL customers and ALL invoice statuses (status shown
@@ -4367,6 +4388,103 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     return wrap;
   }
 
+  // ---- Storage Cost -> Disbursement shortcut (21 Dec 2026, user request) ----
+  // scPaySelection: "batchType:batchRefId:periodIndex" -> the exact shape
+  // window.aosOpenStorageCostDisbursement (transaction_content.php) expects
+  // for each entry of disbState.storageCostSelections. Reset whenever the
+  // Storage Cost tab (re)loads for a product (see loadStorageCost below) so
+  // switching products doesn't carry stale picks across. Only ONE product's
+  // periods can be ticked at a time this way (this fly window only ever
+  // shows one product) — the Disbursement picker itself still lets the user
+  // add MORE periods from other products under the same Activity Code once
+  // they land there, same as picking the category manually.
+  var scPaySelection = {};
+
+  function scPaySelKey(batch, periodIndex) {
+    return batch.batch_type + ':' + batch.batch_ref_id + ':' + periodIndex;
+  }
+
+  // Builds the "N selected · total — [Pay Selected]" bar shared by both the
+  // Variable and Fixed renderers below. Re-verifies the current outstanding
+  // balance against ajax/list_storage_cost_payable.php right before handing
+  // off (same endpoint the Disbursement picker itself uses, so numbers
+  // always agree — this card's own data can be a little stale by the time
+  // the user clicks, e.g. another tab already paid part of it).
+  function scBuildPaySelectedBar(l) {
+    var bar = scEl('div');
+    bar.style.cssText = 'margin-top:var(--space-3);';
+
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary';
+    btn.style.cssText = 'width:100%; text-align:center; line-height:1.4;';
+    btn.disabled = true;
+
+    var btnMain = scEl('div', null, 'Pay Selected');
+    var btnSub = scEl('div');
+    btnSub.style.cssText = 'font-size:12px; font-weight:400; opacity:0.85;';
+    btn.appendChild(btnMain);
+    btn.appendChild(btnSub);
+
+    function refreshLabel() {
+      var keys = Object.keys(scPaySelection);
+      var total = 0;
+      keys.forEach(function (k) { total += scPaySelection[k].amount; });
+      btn.disabled = keys.length === 0;
+      btnSub.textContent = keys.length
+        ? (keys.length + ' period' + (keys.length > 1 ? 's' : '') + ' selected \u00b7 ' + scFmtIDR(total))
+        : '';
+    }
+    refreshLabel();
+
+    btn.addEventListener('click', function () {
+      var selections = Object.keys(scPaySelection).map(function (k) { return scPaySelection[k]; });
+      if (!selections.length) return;
+      if (typeof window.aosOpenStorageCostDisbursement !== 'function') {
+        alert('The Transactions module has not loaded yet \u2014 open the Transactions section once first, then come back here.');
+        return;
+      }
+      btn.disabled = true;
+      btnMain.textContent = 'Checking\u2026';
+      fetch('ajax/list_storage_cost_payable.php?activity_id=' + encodeURIComponent(l.activity_id))
+        .then(function (r) { return r.json(); })
+        .then(function (res) {
+          btnMain.textContent = 'Pay Selected';
+          if (!res.ok) { refreshLabel(); alert(res.message || 'Failed to verify Storage Cost.'); return; }
+          var byKey = {};
+          (res.data.items || []).forEach(function (it) {
+            byKey[it.logistic_id + ':' + it.batch_type + ':' + it.batch_ref_id + ':' + it.period_index] = it;
+          });
+          var preselect = [];
+          var dropped = [];
+          selections.forEach(function (s) {
+            var liveKey = s.logistic_id + ':' + s.batch_type + ':' + s.batch_ref_id + ':' + s.period_index;
+            var live = byKey[liveKey];
+            if (!live) { dropped.push(s.label); return; } // already fully paid elsewhere in the meantime
+            preselect.push({
+              logistic_id: s.logistic_id, batch_type: s.batch_type, batch_ref_id: s.batch_ref_id,
+              period_index: s.period_index, amount: live.remaining, label: s.label, date_range: s.date_range
+            });
+          });
+          if (dropped.length) {
+            alert('Already fully paid, removed from the selection:\n\u2022 ' + dropped.join('\n\u2022 '));
+          }
+          if (!preselect.length) { refreshLabel(); return; }
+          scPaySelection = {};
+          window.aosOpenStorageCostDisbursement({ activity_id: l.activity_id, preselect: preselect });
+        })
+        .catch(function () {
+          btnMain.textContent = 'Pay Selected';
+          refreshLabel();
+          alert('Connection error while verifying Storage Cost.');
+        });
+    });
+
+    bar.appendChild(btn);
+    bar._scRefreshLabel = refreshLabel; // called by each row's checkbox handler
+    return bar;
+  }
+
   // ---- Variable: batches + periods list ----
   var scPendingPeriod = null; // { logistic_id, batch_type, batch_ref_id, period_index } while scPeriodDateOverlay is open
 
@@ -4393,6 +4511,8 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
       wrap.appendChild(scEl('div', 'log-detail-doc-empty', 'No stock on hand for this product yet — nothing to charge.'));
     }
 
+    var payBar = scBuildPaySelectedBar(l); // created now so row checkboxes below can close over it; appended lower down
+
     data.batches.forEach(function (batch) {
       var card = scEl('div', 'sc-batch-card');
       var title = scEl('div', 'sc-batch-title');
@@ -4403,7 +4523,29 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
       batch.periods.forEach(function (p) {
         var row = scEl('div', 'sc-period-row');
         var left = scEl('div', 'sc-period-left');
-        left.appendChild(scEl('div', null, p.month_label));
+
+        if (p.cost !== null && p.cost > 0) {
+          var payKey = scPaySelKey(batch, p.index);
+          var cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.style.cssText = 'margin-right:8px; vertical-align:middle;';
+          cb.checked = !!scPaySelection[payKey];
+          cb.addEventListener('change', function () {
+            if (cb.checked) {
+              scPaySelection[payKey] = {
+                logistic_id: l.id, batch_type: batch.batch_type, batch_ref_id: batch.batch_ref_id, period_index: p.index,
+                amount: p.cost, label: data.product_name + ' \u2014 ' + batch.label + ' \u2014 ' + p.month_label,
+                date_range: p.start_date + ' \u2192 ' + p.end_date
+              };
+            } else {
+              delete scPaySelection[payKey];
+            }
+            payBar._scRefreshLabel();
+          });
+          left.appendChild(cb);
+        }
+
+        left.appendChild(scEl('div', null, p.month_label + (p.is_ongoing ? ' (Ongoing)' : '')));
         var dates = scEl('div', 'sc-period-dates', p.start_date + ' → ' + p.end_date);
         dates.addEventListener('click', function () { scOpenPeriodDateEdit(l, batch, p); });
         left.appendChild(dates);
@@ -4433,6 +4575,8 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
       grand.appendChild(scEl('span', null, scFmtIDR(data.grand_total_cost)));
       wrap.appendChild(grand);
     }
+
+    if (data.batches.length) { wrap.appendChild(payBar); }
 
     var changeBtn = document.createElement('button');
     changeBtn.type = 'button';
@@ -4521,6 +4665,42 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
       .catch(function () { errEl.textContent = 'Connection error.'; errEl.style.display = 'block'; });
   });
 
+  initNumberCommaInput(document.getElementById('scPeriodAmountInput'));
+
+  document.getElementById('btnScPeriodAmountCancel').addEventListener('click', function () {
+    hide(document.getElementById('scPeriodAmountOverlay'));
+    scPendingAmount = null;
+  });
+  document.getElementById('scPeriodAmountOverlay').addEventListener('click', function (e) {
+    if (e.target === this) { hide(this); scPendingAmount = null; }
+  });
+  document.getElementById('btnScPeriodAmountSave').addEventListener('click', function () {
+    if (!scPendingAmount) return;
+    var errEl = document.getElementById('scPeriodAmountError');
+    var amt = parseNumberInput(document.getElementById('scPeriodAmountInput').value);
+    if (isNaN(amt) || amt < 0) { errEl.textContent = 'Enter a valid amount.'; errEl.style.display = 'block'; return; }
+    fetch('ajax/update_storage_cost_period.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        logistic_id: scPendingAmount.logistic_id,
+        batch_type: scPendingAmount.batch_type,
+        batch_ref_id: scPendingAmount.batch_ref_id,
+        period_index: scPendingAmount.period_index,
+        start_date: scPendingAmount.start_date, // resend unchanged -- endpoint requires it, see its header comment
+        amount: String(amt)
+      }).toString()
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (!res.ok) { errEl.textContent = res.message || 'Failed to save.'; errEl.style.display = 'block'; return; }
+        hide(document.getElementById('scPeriodAmountOverlay'));
+        scPendingAmount = null;
+        if (currentDetailRow) loadStorageCost(currentDetailRow);
+      })
+      .catch(function () { errEl.textContent = 'Connection error.'; errEl.style.display = 'block'; });
+  });
+
   // ---- "None" view ----
   function scRenderNone(l, data) {
     var wrap = scEl('div');
@@ -4539,11 +4719,132 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     return wrap;
   }
 
-  // ---- "Fixed" view (placeholder, see PROJECT_NOTES.md item #3) ----
+  // ---- "Fixed" view (21 Dec 2026: 2 sub-modes) ----
+  // one_time: one flat total per batch (start_date -> depleted_on/Ongoing).
+  // recurring: same batch/period list UI as Variable, but each period's
+  // cost is a flat amount (editable per period via scOpenPeriodAmountEdit).
   function scRenderFixed(l, data) {
     var wrap = scEl('div');
-    wrap.appendChild(scEl('div', 'empty-sub', 'Fixed-amount storage cost: ' + scFmtIDR(data.fixed_amount)));
-    wrap.appendChild(scEl('div', 'log-detail-doc-empty', 'Period breakdown for Fixed cost isn’t built yet — coming later.'));
+    var summary = scEl('div', 'empty-sub');
+    summary.style.marginBottom = 'var(--space-3)';
+    summary.textContent = data.fixed_mode === 'one_time'
+      ? ('Fixed total ' + scFmtIDR(data.fixed_amount) + ' per batch, until depleted')
+      : ('Fixed ' + scFmtIDR(data.fixed_amount) + ' every ' + data.period_days + ' days (editable per period)');
+    wrap.appendChild(summary);
+
+    var editToggle = document.createElement('button');
+    editToggle.type = 'button';
+    editToggle.className = 'btn btn-secondary';
+    editToggle.style.cssText = 'width:100%; margin-bottom:var(--space-3);';
+    editToggle.textContent = 'Edit Settings';
+    editToggle.addEventListener('click', function () {
+      wrap.innerHTML = '';
+      wrap.appendChild(scRenderFixedForm(l, data, data.fixed_mode));
+    });
+    wrap.appendChild(editToggle);
+
+    if (!data.batches.length) {
+      wrap.appendChild(scEl('div', 'log-detail-doc-empty', 'No stock on hand for this product yet \u2014 nothing to charge.'));
+    }
+
+    var payBar = scBuildPaySelectedBar(l); // created now so row checkboxes below can close over it; appended lower down
+
+    data.batches.forEach(function (batch) {
+      var card = scEl('div', 'sc-batch-card');
+      var title = scEl('div', 'sc-batch-title');
+      title.appendChild(scEl('span', null, batch.label));
+      title.appendChild(scEl('span', null, scFmtIDR(batch.total_cost)));
+      card.appendChild(title);
+
+      if (data.fixed_mode === 'one_time' && batch.one_time) {
+        var ot = batch.one_time;
+        var row = scEl('div', 'sc-period-row');
+        var left = scEl('div', 'sc-period-left');
+        if (ot.cost > 0) {
+          var otKey = scPaySelKey(batch, 0);
+          var otCb = document.createElement('input');
+          otCb.type = 'checkbox';
+          otCb.style.cssText = 'margin-right:8px; vertical-align:middle;';
+          otCb.checked = !!scPaySelection[otKey];
+          otCb.addEventListener('change', function () {
+            if (otCb.checked) {
+              scPaySelection[otKey] = {
+                logistic_id: l.id, batch_type: batch.batch_type, batch_ref_id: batch.batch_ref_id, period_index: 0,
+                amount: ot.cost, label: data.product_name + ' \u2014 ' + batch.label + ' \u2014 One-Time Storage Cost',
+                date_range: ot.start_date + ' \u2192 ' + (ot.depleted_on || 'Ongoing')
+              };
+            } else {
+              delete scPaySelection[otKey];
+            }
+            payBar._scRefreshLabel();
+          });
+          left.appendChild(otCb);
+        }
+        left.appendChild(scEl('div', null, ot.is_ongoing ? 'Ongoing \u2014 not yet depleted' : 'Depleted'));
+        left.appendChild(scEl('div', 'sc-period-dates', ot.start_date + ' \u2192 ' + (ot.depleted_on || 'now')));
+        row.appendChild(left);
+        var right = scEl('div', 'sc-period-right');
+        right.appendChild(scEl('div', 'sc-period-cost', scFmtIDR(ot.cost)));
+        row.appendChild(right);
+        card.appendChild(row);
+      } else {
+        batch.periods.forEach(function (p) {
+          var row = scEl('div', 'sc-period-row');
+          var left = scEl('div', 'sc-period-left');
+
+          if (p.cost !== null && p.cost > 0) {
+            var payKey = scPaySelKey(batch, p.index);
+            var cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.style.cssText = 'margin-right:8px; vertical-align:middle;';
+            cb.checked = !!scPaySelection[payKey];
+            cb.addEventListener('change', function () {
+              if (cb.checked) {
+                scPaySelection[payKey] = {
+                  logistic_id: l.id, batch_type: batch.batch_type, batch_ref_id: batch.batch_ref_id, period_index: p.index,
+                  amount: p.cost, label: data.product_name + ' \u2014 ' + batch.label + ' \u2014 ' + p.month_label,
+                  date_range: p.start_date + ' \u2192 ' + p.end_date
+                };
+              } else {
+                delete scPaySelection[payKey];
+              }
+              payBar._scRefreshLabel();
+            });
+            left.appendChild(cb);
+          }
+
+          left.appendChild(scEl('div', null, p.month_label + (p.is_ongoing ? ' (Ongoing)' : '')));
+          var dates = scEl('div', 'sc-period-dates', p.start_date + ' \u2192 ' + p.end_date);
+          dates.addEventListener('click', function () { scOpenPeriodDateEdit(l, batch, p); });
+          left.appendChild(dates);
+          row.appendChild(left);
+
+          var right = scEl('div', 'sc-period-right');
+          right.appendChild(scEl('div', null, fmtNum(p.qty_kg) + ' KG remaining'));
+          var costEl = scEl('div', 'sc-period-cost', (p.cost !== null ? scFmtIDR(p.cost) : '-') + (p.is_overridden ? ' \u270e' : ''));
+          costEl.style.cursor = 'pointer';
+          costEl.style.textDecoration = 'underline dotted';
+          costEl.title = 'Click to edit this period\u2019s amount';
+          costEl.addEventListener('click', function () { scOpenPeriodAmountEdit(l, batch, p, data.fixed_amount); });
+          right.appendChild(costEl);
+          row.appendChild(right);
+
+          card.appendChild(row);
+        });
+      }
+
+      wrap.appendChild(card);
+    });
+
+    if (data.batches.length > 1) {
+      var grand = scEl('div', 'sc-grand-total');
+      grand.appendChild(scEl('span', null, 'Grand Total (all batches)'));
+      grand.appendChild(scEl('span', null, scFmtIDR(data.grand_total_cost)));
+      wrap.appendChild(grand);
+    }
+
+    if (data.batches.length) { wrap.appendChild(payBar); }
+
     var changeBtn = document.createElement('button');
     changeBtn.type = 'button';
     changeBtn.className = 'btn btn-secondary';
@@ -4556,6 +4857,102 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     wrap.appendChild(changeBtn);
     scAddResetButton(wrap, l);
     return wrap;
+  }
+
+  // Fixed settings form, shared by first-time setup (from scShowTypeBody)
+  // and "Edit Settings" on an already-configured Fixed card. $forcedMode is
+  // the sub-mode already chosen in scShowTypeBody (first-time setup) or null
+  // (editing an existing config, where the two sub-mode buttons let the
+  // user switch — switching is gated server-side by save_storage_cost_config.php
+  // the same way a category switch is, see its 21 Dec 2026 comment).
+  function scRenderFixedForm(l, data, forcedMode) {
+    var wrap = scEl('div');
+    var mode = forcedMode || (data.cost_type === 'fixed' ? data.fixed_mode : null) || 'one_time';
+
+    if (!forcedMode) {
+      var modeChoice = scEl('div', 'sc-type-choice');
+      [['one_time', 'One-Time Total'], ['recurring', 'Per Period']].forEach(function (pair) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn ' + (mode === pair[0] ? 'btn-primary' : 'btn-secondary');
+        btn.textContent = pair[1];
+        btn.addEventListener('click', function () {
+          wrap.innerHTML = '';
+          wrap.appendChild(scRenderFixedForm(l, data, pair[0]));
+        });
+        modeChoice.appendChild(btn);
+      });
+      wrap.appendChild(modeChoice);
+    }
+
+    var form = scEl('div');
+    var amtGroup = scEl('div', 'form-group');
+    amtGroup.appendChild(scEl('div', 'label', mode === 'one_time' ? 'Total Fixed Amount (IDR)' : 'Fixed Amount per Period (IDR)'));
+    var amtInput = document.createElement('input');
+    amtInput.type = 'text';
+    amtInput.inputMode = 'decimal';
+    amtInput.className = 'input input-number-comma';
+    amtInput.value = data.cost_type === 'fixed' && data.fixed_mode === mode && data.fixed_amount !== null ? formatNumberInput(String(data.fixed_amount)) : '';
+    initNumberCommaInput(amtInput);
+    amtGroup.appendChild(amtInput);
+    form.appendChild(amtGroup);
+
+    var periodInput = null;
+    if (mode === 'recurring') {
+      var periodGroup = scEl('div', 'form-group');
+      periodGroup.appendChild(scEl('div', 'label', 'Charge every (days)'));
+      periodInput = document.createElement('input');
+      periodInput.type = 'text';
+      periodInput.inputMode = 'numeric';
+      periodInput.className = 'input';
+      periodInput.value = data.cost_type === 'fixed' && data.fixed_mode === 'recurring' ? (data.period_days || 30) : 30;
+      periodGroup.appendChild(periodInput);
+      form.appendChild(periodGroup);
+    }
+
+    var errEl = scEl('div', 'empty-sub');
+    errEl.style.cssText = 'display:none; color:var(--danger);';
+    form.appendChild(errEl);
+
+    var saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn btn-primary';
+    saveBtn.style.width = '100%';
+    saveBtn.textContent = data.configured && data.cost_type === 'fixed' && data.fixed_mode === mode ? 'Save Settings' : 'Save & Continue';
+    saveBtn.addEventListener('click', function () {
+      errEl.style.display = 'none';
+      var amt = parseNumberInput(amtInput.value);
+      if (isNaN(amt) || amt < 0) { errEl.textContent = 'Enter a valid amount.'; errEl.style.display = 'block'; return; }
+      var payload = { id: l.id, cost_type: 'fixed', fixed_mode: mode, fixed_amount: String(amt) };
+      if (mode === 'recurring') payload.period_days = String(parseInt(periodInput.value, 10) || 30);
+      saveBtn.disabled = true;
+      scSaveConfig(payload, function (res) {
+        saveBtn.disabled = false;
+        if (!res.ok) { errEl.textContent = res.message || 'Failed to save.'; errEl.style.display = 'block'; return; }
+        loadStorageCost(l);
+      });
+    });
+    form.appendChild(saveBtn);
+
+    wrap.appendChild(form);
+    return wrap;
+  }
+
+  // Fixed/recurring only: edit ONE period's flat cost amount. Opened by
+  // clicking that period's cost figure (scRenderFixed above). Always resends
+  // the period's CURRENT start_date alongside the new amount, since
+  // update_storage_cost_period.php always requires start_date -- this does
+  // not change or re-shift the period's date.
+  var scPendingAmount = null; // { logistic_id, batch_type, batch_ref_id, period_index, start_date }
+
+  function scOpenPeriodAmountEdit(l, batch, period, baseAmount) {
+    scPendingAmount = {
+      logistic_id: l.id, batch_type: batch.batch_type, batch_ref_id: batch.batch_ref_id,
+      period_index: period.index, start_date: period.start_date
+    };
+    document.getElementById('scPeriodAmountInput').value = formatNumberInput(String(period.cost !== null ? period.cost : (baseAmount || 0)));
+    document.getElementById('scPeriodAmountError').style.display = 'none';
+    show(document.getElementById('scPeriodAmountOverlay'));
   }
 
   // Lets the user re-open the 3-way category choice from inside an already
@@ -4607,41 +5004,30 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
       return;
     }
     if (type === 'fixed') {
-      var fwrap = scEl('div');
-      var fg = scEl('div', 'form-group');
-      fg.appendChild(scEl('div', 'label', 'Fixed Amount (IDR)'));
-      var fInput = document.createElement('input');
-      fInput.type = 'text';
-      fInput.inputMode = 'decimal';
-      fInput.className = 'input input-number-comma';
-      fInput.value = data.cost_type === 'fixed' && data.fixed_amount !== null ? formatNumberInput(String(data.fixed_amount)) : '';
-      initNumberCommaInput(fInput);
-      fg.appendChild(fInput);
-      fwrap.appendChild(fg);
-      var fErr = scEl('div', 'empty-sub'); fErr.style.cssText = 'display:none; color:var(--danger);';
-      fwrap.appendChild(fErr);
-      var fBtn = document.createElement('button');
-      fBtn.type = 'button';
-      fBtn.className = 'btn btn-primary';
-      fBtn.style.width = '100%';
-      fBtn.textContent = 'Save';
-      fBtn.addEventListener('click', function () {
-        var amt = parseNumberInput(fInput.value);
-        if (isNaN(amt) || amt < 0) { fErr.textContent = 'Enter a valid amount.'; fErr.style.display = 'block'; return; }
-        fBtn.disabled = true;
-        scSaveConfig({ id: l.id, cost_type: 'fixed', fixed_amount: String(amt) }, function (res) {
-          fBtn.disabled = false;
-          if (!res.ok) { fErr.textContent = res.message || 'Failed to save.'; fErr.style.display = 'block'; return; }
-          loadStorageCost(l);
+      // First-time pick: ask the sub-mode (One-Time Total vs Per Period)
+      // before showing the amount form, since the form's fields differ.
+      var pickWrap = scEl('div');
+      pickWrap.appendChild(scEl('div', 'empty-sub', 'How does the fixed cost repeat?'));
+      var modeChoice = scEl('div', 'sc-type-choice');
+      [['one_time', 'One-Time Total'], ['recurring', 'Per Period']].forEach(function (pair) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-secondary';
+        btn.textContent = pair[1];
+        btn.addEventListener('click', function () {
+          scContent.innerHTML = '';
+          scContent.appendChild(scRenderFixedForm(l, data, pair[0]));
         });
+        modeChoice.appendChild(btn);
       });
-      fwrap.appendChild(fBtn);
-      scContent.appendChild(fwrap);
+      pickWrap.appendChild(modeChoice);
+      scContent.appendChild(pickWrap);
     }
   }
 
   function loadStorageCost(l) {
     scCurrentLogisticId = l.id;
+    scPaySelection = {}; // don't carry a previous product's Pay Selected ticks into this one
     scContent.innerHTML = '<div class="log-detail-doc-empty">Loading…</div>';
     fetch('ajax/get_storage_cost.php?logistic_id=' + encodeURIComponent(l.id), { cache: 'no-store' })
       .then(function (r) { return r.json(); })

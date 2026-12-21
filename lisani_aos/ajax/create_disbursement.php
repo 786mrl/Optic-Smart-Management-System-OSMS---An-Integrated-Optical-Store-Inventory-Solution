@@ -48,6 +48,19 @@
 // — no collision handling needed since the folder is new per transaction.
 // No cap on how many files can be attached (user decision).
 //
+// Storage Cost link (21 Dec 2026, user request): when the Disbursement
+// Category is STORAGE COST, the client (transaction_content.php's Storage
+// Cost picker, opened from the Details step) sends an extra POST field
+// `storage_cost_payments` — a JSON array of {logistic_id, batch_type,
+// batch_ref_id, period_index, amount}, one entry per period/bill the user
+// chose to pay (partial payments allowed; several products under the same
+// Activity Code allowed in one disbursement). Every entry is re-verified
+// against storage_cost_helper.php's own computation (never trusted from the
+// client) before being written, one row per entry, into the new ledger
+// table `storage_cost_disbursements` (migration_storage_cost_disbursements.sql
+// — run it first) in the SAME DB transaction as the rest of this save. See
+// PROJECT_NOTES.md, "Storage Cost -> Disbursement link".
+//
 // Response contract: { ok: true|false, message: "...", ... }
 
 ini_set('display_errors', '0');
@@ -184,6 +197,167 @@ if (strlen($currency) > 10) {
 $amount = clean_decimal(post_str('amount'));
 if ($amount === null || (float)$amount <= 0) {
     aos_fail('Transaction Amount is not valid.');
+}
+
+// ---------- Storage Cost payment allocation (optional) ----------
+// Sent only when Disbursement Category = STORAGE COST (transaction_content.php's
+// Storage Cost picker, opened from the Details step). JSON array of
+// {logistic_id, batch_type, batch_ref_id, period_index, amount} — one entry
+// per period/bill the user chose to pay (possibly partial, possibly across
+// several products under the same Activity Code; see PROJECT_NOTES.md,
+// "Storage Cost -> Disbursement link"). Recomputed server-side against the
+// SAME storage_cost_helper.php functions get_storage_cost.php uses — never
+// trust the client's own total_cost/remaining numbers.
+$storageCostPaymentsRaw = post_str('storage_cost_payments');
+$storageCostPayments = [];
+if ($storageCostPaymentsRaw !== '') {
+    $decoded = json_decode($storageCostPaymentsRaw, true);
+    if (!is_array($decoded)) {
+        aos_fail('Storage Cost allocation is not valid.');
+    }
+    foreach ($decoded as $row) {
+        $logisticId = (int) ($row['logistic_id'] ?? 0);
+        $batchType  = (string) ($row['batch_type'] ?? '');
+        $batchRefId = (int) ($row['batch_ref_id'] ?? 0);
+        $periodIdx  = (int) ($row['period_index'] ?? 0);
+        $amtClean   = clean_decimal((string) ($row['amount'] ?? ''));
+        if ($logisticId <= 0 || !in_array($batchType, ['initial', 'defective'], true) || $amtClean === null || (float) $amtClean <= 0) {
+            aos_fail('Storage Cost allocation is not valid.');
+        }
+        $storageCostPayments[] = [
+            'logistic_id'  => $logisticId,
+            'batch_type'   => $batchType,
+            'batch_ref_id' => $batchRefId,
+            'period_index' => $periodIdx,
+            'amount'       => (float) $amtClean,
+        ];
+    }
+
+    if (!empty($storageCostPayments)) {
+        require_once __DIR__ . '/storage_cost_helper.php';
+
+        $allocatedTotal = 0.0;
+        foreach ($storageCostPayments as $p) { $allocatedTotal += $p['amount']; }
+        // The money actually paid out (NET amount, same figure that goes
+        // into `transactions.amount`) must equal what's being allocated to
+        // Storage Cost periods — this IS a Storage Cost disbursement, not a
+        // mixed one. 1 rupiah tolerance for float rounding.
+        if (abs($allocatedTotal - (float) $amount) > 1.0) {
+            aos_fail('The Storage Cost amounts selected (' . number_format($allocatedTotal, 2) . ') must add up to the Transaction Amount (' . number_format((float) $amount, 2) . ').');
+        }
+
+        // Re-derive each period's true remaining balance right now, exactly
+        // like get_storage_cost.php / list_storage_cost_payable.php do, and
+        // reject anything that overpays a period (stale picker, concurrent
+        // payment from another tab, etc.).
+        $loadedProducts = []; // logistic_id -> derived batches/config (cached per request)
+        foreach ($storageCostPayments as $p) {
+            $logisticId = $p['logistic_id'];
+            if (!array_key_exists($logisticId, $loadedProducts)) {
+                $cfgSt = $lisani_conn->prepare(
+                    'SELECT cost_type, fixed_mode, rate_amount, rate_unit, period_days, fixed_amount
+                     FROM storage_cost_configs WHERE logistic_id = ? LIMIT 1'
+                );
+                $cfgSt->bind_param('i', $logisticId);
+                $cfgSt->execute();
+                $cfg = $cfgSt->get_result()->fetch_assoc();
+                $cfgSt->close();
+                $derived = $cfg ? sc_load_batches($lisani_conn, $logisticId) : null;
+
+                $overridesByBatch = [];
+                if ($derived !== null) {
+                    $ovSt = $lisani_conn->prepare(
+                        'SELECT batch_type, batch_ref_id, period_index, start_date, amount_override
+                         FROM storage_cost_period_overrides WHERE logistic_id = ?'
+                    );
+                    $ovSt->bind_param('i', $logisticId);
+                    $ovSt->execute();
+                    $ovRes = $ovSt->get_result();
+                    while ($r = $ovRes->fetch_assoc()) {
+                        $k = $r['batch_type'] . ':' . $r['batch_ref_id'];
+                        $overridesByBatch[$k][(int) $r['period_index']] = [
+                            'start_date' => $r['start_date'],
+                            'amount'     => $r['amount_override'] !== null ? (float) $r['amount_override'] : null,
+                        ];
+                    }
+                    $ovSt->close();
+                }
+
+                $paidByKey = [];
+                $pdSt = $lisani_conn->prepare(
+                    'SELECT batch_type, batch_ref_id, period_index, SUM(amount_paid) AS paid
+                     FROM storage_cost_disbursements WHERE logistic_id = ?
+                     GROUP BY batch_type, batch_ref_id, period_index'
+                );
+                $pdSt->bind_param('i', $logisticId);
+                $pdSt->execute();
+                $pdRes = $pdSt->get_result();
+                while ($r = $pdRes->fetch_assoc()) {
+                    $k = $r['batch_type'] . ':' . $r['batch_ref_id'];
+                    $paidByKey[$k][(int) $r['period_index']] = (float) $r['paid'];
+                }
+                $pdSt->close();
+
+                $loadedProducts[$logisticId] = [
+                    'cfg' => $cfg, 'derived' => $derived,
+                    'overrides' => $overridesByBatch, 'paid' => $paidByKey,
+                ];
+            }
+
+            $entry = $loadedProducts[$logisticId];
+            $cfg = $entry['cfg'];
+            $derived = $entry['derived'];
+            if ($cfg === null || $derived === null) {
+                aos_fail('One of the selected Storage Cost periods was not found.');
+            }
+
+            $batchIndex = null;
+            foreach ($derived['batches'] as $i => $b) {
+                if ($b['batch_type'] === $p['batch_type'] && (int) $b['batch_ref_id'] === $p['batch_ref_id']) {
+                    $batchIndex = $i;
+                    break;
+                }
+            }
+            if ($batchIndex === null) {
+                aos_fail('One of the selected Storage Cost batches was not found.');
+            }
+
+            $key = $p['batch_type'] . ':' . $p['batch_ref_id'];
+            $periodDays = (int) ($cfg['period_days'] ?: 30);
+            $cost = null;
+
+            if ($cfg['cost_type'] === 'variable' && $cfg['rate_amount'] !== null && $cfg['rate_unit'] !== null) {
+                $periods = sc_build_periods(
+                    $derived['batches'], $derived['events'], $batchIndex, $periodDays,
+                    $entry['overrides'][$key] ?? [], (float) $cfg['rate_amount'], $cfg['rate_unit'],
+                    $derived['product']['primary_unit_weight_kg'], $derived['product']['secondary_unit_weight_kg']
+                );
+                foreach ($periods as $per) {
+                    if ((int) $per['index'] === $p['period_index']) { $cost = (float) ($per['cost'] ?? 0); break; }
+                }
+            } elseif ($cfg['cost_type'] === 'fixed' && $cfg['fixed_mode'] === 'recurring' && $cfg['fixed_amount'] !== null) {
+                $periods = sc_build_fixed_recurring_periods(
+                    $derived['batches'], $derived['events'], $batchIndex, $periodDays,
+                    $entry['overrides'][$key] ?? [], (float) $cfg['fixed_amount']
+                );
+                foreach ($periods as $per) {
+                    if ((int) $per['index'] === $p['period_index']) { $cost = (float) ($per['cost'] ?? 0); break; }
+                }
+            } elseif ($cfg['cost_type'] === 'fixed' && $cfg['fixed_mode'] === 'one_time' && $cfg['fixed_amount'] !== null && $p['period_index'] === 0) {
+                $cost = round((float) $cfg['fixed_amount'], 2);
+            }
+
+            if ($cost === null) {
+                aos_fail('One of the selected Storage Cost periods could not be re-verified.');
+            }
+
+            $paidSoFar = (float) ($entry['paid'][$key][$p['period_index']] ?? 0);
+            $remaining = round($cost - $paidSoFar, 2);
+            if ($p['amount'] > $remaining + 1.0) {
+                aos_fail('One of the selected Storage Cost periods has already been paid or changed — please reopen the Storage Cost picker.');
+            }
+        }
+    }
 }
 
 $exchangeRate = null;
@@ -426,6 +600,23 @@ try {
             $ins4->execute();
         }
         $ins4->close();
+    }
+
+    if (!empty($storageCostPayments)) {
+        $ins5 = $lisani_conn->prepare(
+            'INSERT INTO storage_cost_disbursements
+               (transaction_id, logistic_id, batch_type, batch_ref_id, period_index, amount_paid, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?)'
+        );
+        foreach ($storageCostPayments as $p) {
+            $ins5->bind_param(
+                'iisiidi',
+                $transactionId, $p['logistic_id'], $p['batch_type'], $p['batch_ref_id'],
+                $p['period_index'], $p['amount'], $userId
+            );
+            $ins5->execute();
+        }
+        $ins5->close();
     }
 
     $lisani_conn->commit();

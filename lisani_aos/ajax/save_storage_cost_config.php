@@ -27,6 +27,7 @@ require_once __DIR__ . '/../db_config.php'; // -> $lisani_conn
 
 $logisticId = (int) ($_POST['id'] ?? ($_POST['logistic_id'] ?? 0));
 $costType   = trim($_POST['cost_type'] ?? '');
+$fixedMode  = trim($_POST['fixed_mode'] ?? '');
 $storageName= strtoupper(trim($_POST['storage_name'] ?? ''));
 $rateUnit   = trim($_POST['rate_unit'] ?? '');
 $periodDays = (int) ($_POST['period_days'] ?? 30);
@@ -65,20 +66,33 @@ if ($costType === 'variable') {
     }
 }
 if ($costType === 'fixed') {
+    if (!in_array($fixedMode, ['one_time', 'recurring'], true)) {
+        echo json_encode(['ok' => false, 'message' => 'Select how the fixed cost repeats.']);
+        exit;
+    }
+    if ($fixedMode === 'recurring' && $periodDays <= 0) $periodDays = 30;
     if ($fixedAmount === null || $fixedAmount < 0) {
         echo json_encode(['ok' => false, 'message' => 'Enter a valid fixed cost amount.']);
         exit;
     }
 }
 
-$st = $lisani_conn->prepare('SELECT cost_type FROM storage_cost_configs WHERE logistic_id = ? LIMIT 1');
+$st = $lisani_conn->prepare('SELECT cost_type, fixed_mode FROM storage_cost_configs WHERE logistic_id = ? LIMIT 1');
 $st->bind_param('i', $logisticId);
 $st->execute();
 $existing = $st->get_result()->fetch_assoc();
 $st->close();
 
 $existingType = $existing['cost_type'] ?? null;
-$isSwitch = $existingType !== null && $existingType !== $costType && in_array($existingType, ['variable', 'fixed'], true);
+$existingFixedMode = $existing['fixed_mode'] ?? null;
+// A switch = either a different cost_type entirely, or (new 21 Dec 2026)
+// staying on 'fixed' but changing its sub-mode (one_time <-> recurring) --
+// that changes how the whole batch is billed just as much as a category
+// switch would, so it gets the same reverify + wipe treatment.
+$isSwitch = $existingType !== null && in_array($existingType, ['variable', 'fixed'], true) && (
+    $existingType !== $costType
+    || ($existingType === 'fixed' && $costType === 'fixed' && $existingFixedMode !== null && $existingFixedMode !== $fixedMode)
+);
 
 if ($isSwitch) {
     require_once __DIR__ . '/_require_reverify.php';
@@ -98,23 +112,24 @@ try {
     $rateUnitOrNull     = $costType === 'variable' ? $rateUnit : null;
     $rateAmountOrNull   = $costType === 'variable' ? $rateAmount : null;
     $fixedAmountOrNull  = $costType === 'fixed' ? $fixedAmount : null;
+    $fixedModeOrNull    = $costType === 'fixed' ? $fixedMode : null;
     $userId = (int) $_SESSION['user_id'];
 
     if ($existing) {
         $u = $lisani_conn->prepare(
             'UPDATE storage_cost_configs
-             SET cost_type = ?, storage_name = ?, rate_amount = ?, rate_unit = ?, period_days = ?, fixed_amount = ?
+             SET cost_type = ?, fixed_mode = ?, storage_name = ?, rate_amount = ?, rate_unit = ?, period_days = ?, fixed_amount = ?
              WHERE logistic_id = ?'
         );
-        $u->bind_param('ssdsidi', $costType, $storageNameOrNull, $rateAmountOrNull, $rateUnitOrNull, $periodDays, $fixedAmountOrNull, $logisticId);
+        $u->bind_param('sssdsidi', $costType, $fixedModeOrNull, $storageNameOrNull, $rateAmountOrNull, $rateUnitOrNull, $periodDays, $fixedAmountOrNull, $logisticId);
         $u->execute();
         $u->close();
     } else {
         $i = $lisani_conn->prepare(
-            'INSERT INTO storage_cost_configs (logistic_id, cost_type, storage_name, rate_amount, rate_unit, period_days, fixed_amount, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO storage_cost_configs (logistic_id, cost_type, fixed_mode, storage_name, rate_amount, rate_unit, period_days, fixed_amount, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
-        $i->bind_param('issdsidi', $logisticId, $costType, $storageNameOrNull, $rateAmountOrNull, $rateUnitOrNull, $periodDays, $fixedAmountOrNull, $userId);
+        $i->bind_param('isssdsidi', $logisticId, $costType, $fixedModeOrNull, $storageNameOrNull, $rateAmountOrNull, $rateUnitOrNull, $periodDays, $fixedAmountOrNull, $userId);
         $i->execute();
         $i->close();
     }

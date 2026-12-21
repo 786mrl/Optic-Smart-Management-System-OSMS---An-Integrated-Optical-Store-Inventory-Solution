@@ -206,9 +206,35 @@ function sc_convert_kg(float $kg, ?string $rateUnit, ?float $primaryWeightKg, ?f
     return $kg; // 'kg' or unset
 }
 
+// Reads a period-index override entry that may be either the old plain
+// string shape (just a start_date, from before 21 Dec 2026) or the current
+// array shape ['start_date' => ..., 'amount' => ...|null] (amount only
+// meaningful for Fixed/recurring). Centralized here so both period builders
+// below read overrides the same way.
+function sc_override_start_date($overrides, int $idx): ?string
+{
+    if (!isset($overrides[$idx])) return null;
+    $o = $overrides[$idx];
+    return is_array($o) ? ($o['start_date'] ?? null) : $o;
+}
+function sc_override_amount($overrides, int $idx): ?float
+{
+    if (!isset($overrides[$idx]) || !is_array($overrides[$idx])) return null;
+    return $overrides[$idx]['amount'] ?? null;
+}
+
 // Builds the period list for ONE batch, applying any saved start-date
-// overrides. Stops once remaining qty hits 0. $overrides is
-// [period_index => 'YYYY-MM-DD'].
+// overrides. Stops once remaining qty hits 0, OR once a period's start date
+// would be in the future (no stock movement can have happened there yet,
+// so there is nothing real to bill) -- that last generated period is the
+// "ongoing" / still-open one. Without this second stop condition, a batch
+// whose stock never fully empties out (no more outgoing movements recorded)
+// would make sc_remaining_at() return the same positive qty forever and the
+// loop would run all the way to the $safety cap, producing ~164 years
+// (2000 * 30 days) worth of future periods out to the year ~2191 -- this is
+// the bug reported 21 Dec 2026 ("buat costnya sampai tahun 2191").
+// $overrides is [period_index => {start_date, amount}|'YYYY-MM-DD'] -- see
+// sc_override_start_date() above.
 function sc_build_periods(
     array $allBatches,
     array $events,
@@ -224,20 +250,25 @@ function sc_build_periods(
     $periods = [];
     $idx = 1;
     $cursorStart = new DateTime($batch['start_date']);
+    $today = (new DateTime('today'))->format('Y-m-d');
     $safety = 0;
 
     while ($safety < 2000) {
         $safety++;
-        if (isset($overrides[$idx])) {
-            $cursorStart = new DateTime($overrides[$idx]);
+        $ov = sc_override_start_date($overrides, $idx);
+        if ($ov !== null) {
+            $cursorStart = new DateTime($ov);
         }
         $startStr = $cursorStart->format('Y-m-d');
+        if ($startStr > $today) break; // nothing can have happened here yet -- stop; previous period is the current open one
+
         $qtyKg = sc_remaining_at($allBatches, $events, $batch['bucket'], $batchIndex, $startStr);
         if ($qtyKg <= 0.0001) break;
 
         $cursorEnd = (clone $cursorStart)->modify('+' . ($periodDays - 1) . ' days');
         $qtyForRate = sc_convert_kg($qtyKg, $rateUnit, $primaryWeightKg, $secondaryWeightKg);
         $cost = ($qtyForRate !== null && $rateAmount !== null) ? round($qtyForRate * $rateAmount, 2) : null;
+        $isOngoing = $cursorEnd->format('Y-m-d') > $today; // period's own end hasn't arrived yet -- still accruing
 
         $periods[] = [
             'index'       => $idx,
@@ -247,6 +278,7 @@ function sc_build_periods(
             'qty_kg'      => $qtyKg,
             'qty_for_rate'=> $qtyForRate,
             'cost'        => $cost,
+            'is_ongoing'  => $isOngoing,
         ];
 
         $idx++;
@@ -254,4 +286,87 @@ function sc_build_periods(
     }
 
     return $periods;
+}
+
+// Fixed/"recurring" sub-mode: same batch/period machinery as Variable
+// (sc_build_periods above) -- same anchor date, same period_days, same
+// stop conditions (qty depleted, or period would start in the future) --
+// but the cost of each period is a FLAT amount instead of qty * rate:
+// $overrides[$idx]['amount'] if the user edited that one period, else
+// $baseAmount (storage_cost_configs.fixed_amount). qty_for_rate/qty_kg are
+// still reported (for the "X kg remaining" display) even though they don't
+// drive the cost here.
+function sc_build_fixed_recurring_periods(
+    array $allBatches,
+    array $events,
+    int $batchIndex,
+    int $periodDays,
+    array $overrides,
+    ?float $baseAmount
+): array {
+    $batch = $allBatches[$batchIndex];
+    $periods = [];
+    $idx = 1;
+    $cursorStart = new DateTime($batch['start_date']);
+    $today = (new DateTime('today'))->format('Y-m-d');
+    $safety = 0;
+
+    while ($safety < 2000) {
+        $safety++;
+        $ovDate = sc_override_start_date($overrides, $idx);
+        if ($ovDate !== null) {
+            $cursorStart = new DateTime($ovDate);
+        }
+        $startStr = $cursorStart->format('Y-m-d');
+        if ($startStr > $today) break;
+
+        $qtyKg = sc_remaining_at($allBatches, $events, $batch['bucket'], $batchIndex, $startStr);
+        if ($qtyKg <= 0.0001) break;
+
+        $cursorEnd = (clone $cursorStart)->modify('+' . ($periodDays - 1) . ' days');
+        $ovAmount = sc_override_amount($overrides, $idx);
+        $cost = $ovAmount !== null ? $ovAmount : $baseAmount;
+        $isOngoing = $cursorEnd->format('Y-m-d') > $today;
+
+        $periods[] = [
+            'index'           => $idx,
+            'start_date'      => $startStr,
+            'end_date'        => $cursorEnd->format('Y-m-d'),
+            'month_label'     => $cursorStart->format('F Y'),
+            'qty_kg'          => $qtyKg,
+            'qty_for_rate'    => $qtyKg,
+            'cost'            => $cost !== null ? round($cost, 2) : null,
+            'is_overridden'   => $ovAmount !== null,
+            'is_ongoing'      => $isOngoing,
+        ];
+
+        $idx++;
+        $cursorStart = (clone $cursorEnd)->modify('+1 day');
+    }
+
+    return $periods;
+}
+
+// Fixed/"one_time" sub-mode: ONE flat total for the whole batch, no
+// periods at all -- charged once regardless of how long the batch sits in
+// storage, but still "ends" (for display) once the batch's remaining qty
+// hits 0, same depletion logic as the recurring/variable batches use.
+// Returns null end_date (still "ongoing") if the batch hasn't fully
+// depleted as of today.
+function sc_find_depletion_date(array $allBatches, array $events, string $bucket, int $batchIndex, string $today): ?string
+{
+    $batch = $allBatches[$batchIndex];
+    $candidateDates = [];
+    foreach (($events[$bucket] ?? []) as $ev) {
+        if ($ev['date'] >= $batch['start_date'] && $ev['date'] <= $today) {
+            $candidateDates[] = $ev['date'];
+        }
+    }
+    sort($candidateDates);
+    foreach ($candidateDates as $d) {
+        if (sc_remaining_at($allBatches, $events, $bucket, $batchIndex, $d) <= 0.0001) {
+            return $d;
+        }
+    }
+    return null; // not depleted as of today yet -- still ongoing
 }
