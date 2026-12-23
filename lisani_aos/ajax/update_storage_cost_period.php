@@ -1,6 +1,6 @@
 <?php
 // lisani_aos/ajax/update_storage_cost_period.php
-// POST logistic_id, batch_type ('initial'|'defective'), batch_ref_id (0 for
+// POST logistic_id, batch_type ('initial'|'defective'|'quarantine'), batch_ref_id (0 for
 // initial), period_index, start_date, amount (optional) -> saves/overwrites
 // ONE period's start date and/or (Fixed/recurring only, added 21 Dec 2026)
 // its flat cost amount. Every later period in that same batch shifts
@@ -43,7 +43,7 @@ if ($logisticId <= 0 || $periodIndex <= 0) {
     echo json_encode(['ok' => false, 'message' => 'Invalid request.']);
     exit;
 }
-if (!in_array($batchType, ['initial', 'defective'], true)) {
+if (!in_array($batchType, ['initial', 'defective', 'quarantine'], true)) {
     echo json_encode(['ok' => false, 'message' => 'Invalid batch.']);
     exit;
 }

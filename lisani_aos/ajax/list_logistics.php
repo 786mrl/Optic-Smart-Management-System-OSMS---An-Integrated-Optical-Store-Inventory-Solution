@@ -64,6 +64,9 @@ $hasBookingReleases = aosTableExists($lisani_conn, 'booking_item_releases');
 // column used by 'out' rows for the source bucket (see create_return.php,
 // "The stock_source column on the inserted 'in' row records restock_bucket").
 $hasStockSource    = aosColumnExists($lisani_conn, 'logistic_movements', 'stock_source');
+// Quarantine Stock feature (migration_quarantine.sql) may not have run yet
+// on this DB -- same defensive reasoning as $hasBookings above.
+$hasQuarantine     = aosTableExists($lisani_conn, 'logistic_quarantine_entries');
 
 $departmentsFile = __DIR__ . '/../departments.json';
 $departmentsData = json_decode(file_get_contents($departmentsFile), true) ?: ['departments' => []];
@@ -137,6 +140,50 @@ if ($hasStockSource) {
                 'created_at'    => $h['created_at'],
                 'qty'           => $h['qty_primary_package'],
             ];
+        }
+    }
+}
+
+// Quarantine Stock entries per logistic_id — qty pulled out of
+// remaining_primary_qty right after arrival, kept segregated from what's
+// available for sale (see manage_quarantine.php). Oldest first, so they
+// read naturally when merged into the normal-stock ledger below.
+// remaining_primary_qty already has every entry's qty subtracted directly
+// (manage_quarantine.php does this in the same transaction as the row
+// write), so these are only needed here for DISPLAY (the total + each
+// entry's own detail) and for "Actual Remaining Qty on Storage" below --
+// and for THAT total, only status='in_storage' entries count, because a
+// 'taken_out' entry (seized by customs/karantina, added 22 Des 2026 — see
+// migration_quarantine.sql) never actually sits in the warehouse at all.
+// Hence two running totals below: $quarantineTotalByLogistic (every status,
+// for the "Quarantine Stock" row's own display) and
+// $quarantineInStorageTotalByLogistic (in_storage only, folded into
+// total_all_stock / actual_remaining_qty_on_storage further down).
+$quarantineByLogistic = [];
+$quarantineTotalByLogistic = [];
+$quarantineInStorageTotalByLogistic = [];
+if ($hasQuarantine) {
+    $qzResult = $lisani_conn->query(
+        'SELECT id, logistic_id, qty_primary_package, quarantine_date, status, notes, created_at
+         FROM logistic_quarantine_entries
+         ORDER BY logistic_id ASC, quarantine_date ASC, created_at ASC, id ASC'
+    );
+    if ($qzResult instanceof mysqli_result) {
+        while ($q = $qzResult->fetch_assoc()) {
+            $lid = (int) $q['logistic_id'];
+            $qty = (float) $q['qty_primary_package'];
+            $quarantineByLogistic[$lid][] = [
+                'id'              => (int) $q['id'],
+                'qty'             => $qty,
+                'quarantine_date' => $q['quarantine_date'],
+                'status'          => $q['status'],
+                'created_at'      => $q['created_at'],
+                'notes'           => $q['notes'],
+            ];
+            $quarantineTotalByLogistic[$lid] = ($quarantineTotalByLogistic[$lid] ?? 0.0) + $qty;
+            if ($q['status'] === 'in_storage') {
+                $quarantineInStorageTotalByLogistic[$lid] = ($quarantineInStorageTotalByLogistic[$lid] ?? 0.0) + $qty;
+            }
         }
     }
 }
@@ -298,7 +345,19 @@ while ($r = $result->fetch_assoc()) {
     $defectiveQtyRaw = $hasDefectiveQty ? $r['defective_qty'] : null;
     $defectiveQty     = $defectiveQtyRaw !== null ? (float) $defectiveQtyRaw : 0.0;
     $remainingQty     = $r['remaining_primary_qty'] !== null ? (float) $r['remaining_primary_qty'] : null;
-    $totalAllStock    = $remainingQty !== null ? $remainingQty + $defectiveQty : null;
+    // Quarantine Stock (added 22 Des 2026): qty already subtracted OUT of
+    // remaining_primary_qty directly by manage_quarantine.php (so
+    // remaining_primary_qty = "available for sale" on its own, no further
+    // math needed anywhere that already reads that column). $quarantineQty
+    // (every status) is only for the "Quarantine Stock" row's own display.
+    // Only the status='in_storage' portion ($quarantineInStorage) is
+    // PHYSICALLY sitting in the warehouse, same as defective stock, so only
+    // THAT part goes back into totals that mean "everything on the shelf"
+    // (total_all_stock / actual_remaining_qty_on_storage) — a 'taken_out'
+    // entry (seized by customs/karantina) never sat in storage at all.
+    $quarantineQty         = $quarantineTotalByLogistic[(int) $r['id']] ?? 0.0;
+    $quarantineInStorage   = $quarantineInStorageTotalByLogistic[(int) $r['id']] ?? 0.0;
+    $totalAllStock    = $remainingQty !== null ? $remainingQty + $defectiveQty + $quarantineInStorage : null;
 
     // Actual Remaining Qty on Storage: physically still in the warehouse
     // right now, in EITHER bucket, PLUS whatever is still reserved by an
@@ -323,21 +382,57 @@ while ($r = $result->fetch_assoc()) {
     //                         earlier returns already subtracted), dated at
     //                         the most recent take before this return.
     //        'return'       — the return itself: qty, who, date + time.
+    //   'quarantine'      — (added 22 Des 2026) one per quarantine entry,
+    //                        merged in chronologically with the take/return
+    //                        pairs below (by date, then created_at) since it
+    //                        also pulls straight out of remaining_primary_qty
+    //                        — qty taken + the entry's own date/notes.
     //   4. 'final'         — remaining_primary_qty (authoritative DB value),
-    //                        dated at whichever normal movement (take or
-    //                        return) happened last. If there were never any
-    //                        normal movements at all, this repeats the
+    //                        dated at whichever event (take, return, or
+    //                        quarantine) happened last. If there were never
+    //                        any such events at all, this repeats the
     //                        initial date with no time.
     $normalLedger = [
         ['type' => 'initial', 'qty' => $r['primary_qty'], 'date' => $r['incoming_date'], 'time' => null],
     ];
+    // Movements (out/in, normal bucket) and quarantine entries are two
+    // separate queries/shapes — merged into one chronological timeline here
+    // (sorted by date, then by created_at as the tiebreaker) so the ledger
+    // reads as a single running story instead of movements-then-quarantine.
     $movs = $normalMovementsByLogistic[(int) $r['id']] ?? [];
+    $quarantineForLedger = $quarantineByLogistic[(int) $r['id']] ?? [];
+    $ledgerEvents = [];
+    foreach ($movs as $mv) {
+        $ledgerEvents[] = ['kind' => 'movement', 'date' => $mv['movement_date'], 'created_at' => $mv['created_at'], 'data' => $mv];
+    }
+    foreach ($quarantineForLedger as $q) {
+        $ledgerEvents[] = ['kind' => 'quarantine', 'date' => $q['quarantine_date'], 'created_at' => $q['created_at'], 'data' => $q];
+    }
+    usort($ledgerEvents, function ($a, $b) {
+        return [$a['date'], $a['created_at']] <=> [$b['date'], $b['created_at']];
+    });
+
     $runningOut  = 0.0;
     $lastOutDate = null;
     $lastOutTime = null;
     $lastAnyDate = $r['incoming_date'];
     $lastAnyTime = null;
-    foreach ($movs as $mv) {
+    foreach ($ledgerEvents as $ev) {
+        if ($ev['kind'] === 'quarantine') {
+            $q = $ev['data'];
+            $normalLedger[] = [
+                'type'   => 'quarantine',
+                'qty'    => $q['qty'],
+                'status' => $q['status'],
+                'notes'  => $q['notes'],
+                'date'   => $q['quarantine_date'],
+                'time'   => $q['created_at'],
+            ];
+            $lastAnyDate = $q['quarantine_date'];
+            $lastAnyTime = $q['created_at'];
+            continue;
+        }
+        $mv = $ev['data'];
         $mvQty = (float) $mv['qty_primary_package'];
         if ($mv['movement_type'] === 'out') {
             $runningOut += $mvQty;
@@ -383,6 +478,7 @@ while ($r = $result->fetch_assoc()) {
         'primary_unit_weight_kg'     => $primaryUnitKg,
         'primary_total_weight_kg'    => $primaryTotalWeightKg,
         'remaining_primary_qty'      => $r['remaining_primary_qty'],
+        'quarantine_qty'             => round($quarantineQty, 2),
         'normal_stock_ledger'        => $normalLedger,
         'defective_qty'              => $defectiveQtyRaw,
         'total_all_stock'            => $totalAllStock,

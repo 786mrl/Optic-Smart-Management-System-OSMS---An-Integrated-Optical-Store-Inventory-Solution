@@ -141,5 +141,16 @@
         "address": "",
         "created_at": "2026-10-03 04:38:54",
         "updated_at": "2026-10-03 04:38:54"
+    },
+    {
+        "id": "bank_6b2bc0bc504da8.70276996",
+        "bank_name": "CIMB NIAGA",
+        "account_number": "1111 1111 1111",
+        "account_name": "SYIS BIN SAMSUL BAHRI",
+        "currency": "IDR",
+        "swift_code": "",
+        "address": "",
+        "created_at": "2026-12-23 13:38:20",
+        "updated_at": "2026-12-23 13:38:20"
     }
 ]

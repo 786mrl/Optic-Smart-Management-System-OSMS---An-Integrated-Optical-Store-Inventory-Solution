@@ -744,6 +744,69 @@ tetap `fmtIDR`; CSV tetap angka mentah + kolom Type). Belum ada: edit kategori t
 
 ## 8. Pekerjaan terbuka
 
+- (22 Des 2026, BELUM DITES) **Quarantine Stock** — Logistic List → detail produk → baris baru "Quarantine Stock"
+  (di bawah "Defective Stock"), fly window sendiri (`logQuarantineOverlay`) dengan daftar entri + form Add/Edit
+  inline + tombol Delete per entri. Qty quarantine dipotong LANGSUNG dari `logistics.remaining_primary_qty`
+  (bukan kolom/hitungan terpisah) — jadi "available for sale" = `remaining_primary_qty` itu sendiri, tidak ada
+  perubahan di tempat lain yang sudah membaca kolom itu. Tanggal default = `incoming_date` saat form dibuka,
+  tapi bisa diubah bebas. Bisa lebih dari 1 entri per produk (keputusan user, biasanya cuma 1).
+  - DB baru (`sql/migration_quarantine.sql`, BELUM DIJALANKAN user): `logistic_quarantine_entries` (id,
+    logistic_id, qty_primary_package, quarantine_date, notes, created_by, created_at, updated_at). Tanpa FK,
+    sama seperti tabel lain yang serupa di proyek ini (mis. `refund_bank_fees`).
+  - Endpoint baru `ajax/manage_quarantine.php` (satu file, pola sama `manage_defective_stock.php`): GET
+    `action=list&logistic_id=` (tanpa password) mengembalikan entries + total; POST `action=add` (TANPA
+    password, sama semangat dengan mencatat pickup normal) memvalidasi `qty ≤ remaining_primary_qty` lalu INSERT
+    + `UPDATE logistics SET remaining_primary_qty = remaining_primary_qty - qty`; POST `action=update`/`delete`
+    **reverify-gated** (`aos_require_recent_reverify()`, pola sama Edit/Delete Logistic, sesuai keputusan user)
+    — `update` mengembalikan dulu qty lama baru validasi+potong qty baru (dalam 1 transaction + `FOR UPDATE`),
+    `delete` mengembalikan qty ke `remaining_primary_qty` lalu hapus baris.
+  - Frontend (`logistic_content.php`): baris accordion "Quarantine Stock" baru (clickable, setelah "Defective
+    Stock") → `openQuarantine(l)`. Form Add/Edit reuse 1 form yang sama (toggle lewat `quarantineEditingId`).
+    Edit/Delete lewat `openLogisticReverify('editQuarantine'/'deleteQuarantine', payload)` — cabang baru di
+    `submitReverify()` (pola persis `saveStorageCost`/`resetStorageCost`, resubmit payload setelah password
+    dikonfirmasi, TIDAK ada modal perantara terpisah). Baris ledger "Remaining Primary Qty" (`normal_stock_ledger`
+    dari `list_logistics.php`) sekarang menyelipkan event `type:'quarantine'` di antara event out/in secara
+    kronologis (diurutkan `date`+`created_at` gabungan, bukan dua list terpisah).
+  - **Status per entri** (ditambah sore harinya, 22 Des 2026, sebelum tabel ini pernah dijalankan — jadi
+    `migration_quarantine.sql` sudah final dengan kolom ini langsung, tidak ada ALTER terpisah): kolom
+    `status ENUM('in_storage','taken_out')` di `logistic_quarantine_entries`, dipilih **saat entri dibuat**
+    (dropdown di form Add) tapi tetap bisa diubah lewat Edit (keputusan user). `'in_storage'` (default) = qty
+    masih fisik di gudang, cuma dipisah. `'taken_out'` = qty itu TIDAK PERNAH masuk ke storage sama sekali
+    (contoh user: "diambil oleh imigrasi") — jadi harus dianggap seolah tidak pernah ada secara fisik.
+    Kedua status TETAP memotong `remaining_primary_qty` sama besarnya (dua-duanya = "tidak available for
+    sale"); yang beda cuma apakah qty itu dihitung sebagai fisik di gudang atau tidak.
+  - `list_logistics.php`: query baru `logistic_quarantine_entries` GROUP BY logistic_id (gated
+    `$hasQuarantine = aosTableExists(...)`, pola sama `$hasBookings`). Field baru `row.quarantine_qty` (total,
+    SEMUA status — ini yang tampil di baris "Quarantine Stock"). **PENTING**: `total_all_stock`/
+    `actual_remaining_qty_on_storage` (dipakai utk "Actual Remaining Qty on Storage") HANYA ditambah qty
+    quarantine yang `status='in_storage'` (variabel `$quarantineInStorageTotalByLogistic`, terpisah dari total
+    display) — qty `'taken_out'` TIDAK ikut dihitung sama sekali di situ, karena memang tidak ada fisiknya.
+  - Storage Cost (`ajax/storage_cost_helper.php`): batch baru `batch_type='quarantine'` per baris
+    `logistic_quarantine_entries` **yang `status='in_storage'` SAJA** (query-nya `WHERE ... AND status =
+    'in_storage'` — entri `'taken_out'` sama sekali tidak dapat batch, seolah tidak pernah ada utk Storage
+    Cost), anchor di `quarantine_date`-nya sendiri, bucket SENDIRI (`'quarantine'`, bukan `'normal'`) — sengaja
+    TIDAK ikut kena konsumsi/FIFO dari `logistic_movements` stock_source='normal' (karena quarantine bukan
+    barang yang dijual ke customer lewat jalur itu), jadi dia terus-menerus kena storage cost persis seperti
+    batch "Initial Stock" yang belum pernah keluar (sesuai keputusan user: qty quarantine `in_storage`
+    "sifatnya sama persis" dengan sisa normal utk storage cost). `ajax/get_storage_cost.php` TIDAK perlu diubah
+    sama sekali — loop batch di situ sudah generik (baca `batch.batch_type`/`label` apa adanya).
+    `ajax/update_storage_cost_period.php`: whitelist `batch_type` ditambah `'quarantine'`. Kalau entri
+    quarantine dihapus, ATAU di-edit dari `in_storage` → `taken_out` (batch-nya otomatis hilang karena query di
+    atas tidak lagi menemukannya) → baris `storage_cost_period_overrides` utk batch itu (`batch_type=
+    'quarantine' AND batch_ref_id=<entry id>`) ikut dihapus (di endpoint delete, dan di endpoint update kalau
+    status baru = `taken_out`) karena batch-nya di-derive live, bukan disimpan.
+  - Belum dites user. Perlu: jalankan `sql/migration_quarantine.sql`, copy `ajax/manage_quarantine.php` (baru),
+    timpa `ajax/list_logistics.php`, `ajax/storage_cost_helper.php`, `ajax/update_storage_cost_period.php`,
+    `logistic_content.php`, lalu test: (a) tambah entri quarantine status "Still in Storage" → cek Remaining
+    Primary Qty berkurang DAN Actual Remaining Qty on Storage TIDAK berubah, Storage Cost card muncul batch
+    "Quarantine — <tanggal>" berjalan; (b) tambah entri lain status "Taken Out" → cek Remaining Primary Qty
+    berkurang TAPI Actual Remaining Qty on Storage TIDAK ikut berkurang karenanya (sudah tidak dihitung dari
+    awal), dan TIDAK ada batch Storage Cost baru utk entri ini; (c) edit entri (b) kembali ke "Still in
+    Storage" → cek batch Storage Cost muncul & Actual Remaining Qty on Storage ikut naik; (d) hapus entri
+    (reverify, cek qty balik ke Remaining Primary Qty + batch storage cost terkait hilang); (e) cek ledger
+    "Remaining Primary Qty" menampilkan baris QUARANTINE (dengan badge IN STORAGE/TAKEN OUT yang benar) di
+    posisi kronologis yang benar.
+
 Semua fitur dari log sesi sebelumnya sudah ditest dan dilebur ke §4/§6 (Logistic List redesign + 3 fix Edit
 Logistic, Documents card per-dokumen + edit metadata, Document Archive, Disbursement Additional Documents).
 Yang tersisa di bawah ini murni belum dibangun atau menunggu keputusan user.

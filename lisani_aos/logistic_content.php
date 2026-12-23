@@ -1234,6 +1234,51 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
   </div>
 </div>
 
+<!-- Quarantine Stock: fly window listing every quarantine entry (qty taken
+     out of Remaining Primary Qty on arrival — see PROJECT_NOTES.md,
+     "Quarantine Stock", 22 Des 2026), with inline Add + Edit/Delete per
+     entry. Edit/Delete are reverify-gated (openLogisticReverify
+     ('editQuarantine'/'deleteQuarantine', ...)) the same way as Edit/Delete
+     Logistic, because both change a committed stock number. Add is NOT
+     gated, same spirit as recording a normal pickup. -->
+<div class="modal-overlay" id="logQuarantineOverlay" style="display:none;">
+  <div class="modal">
+    <div class="modal-header"><div class="modal-title">Quarantine Stock</div></div>
+    <div class="modal-body">
+      <div class="accordion-row" style="padding-bottom:var(--space-3); margin-bottom:var(--space-2); border-bottom:1px dashed rgba(255,255,255,0.06);">
+        <span class="accordion-row-label">Total Quarantine</span>
+        <span class="accordion-row-value" id="logQuarantineTotalQty">-</span>
+      </div>
+
+      <div class="empty-sub" id="logQuarantineError" style="display:none; color:var(--danger); margin-bottom:var(--space-2);"></div>
+      <div class="empty-sub" id="logQuarantineSuccess" style="display:none; color:var(--success); margin-bottom:var(--space-2);"></div>
+
+      <div class="label">Entries</div>
+      <div id="logQuarantineList"></div>
+
+      <div class="form-group" style="margin-top:var(--space-4); padding-top:var(--space-3); border-top:1px dashed rgba(255,255,255,0.06);">
+        <div class="label" id="logQuarantineFormTitle">Add Quarantine</div>
+        <div style="display:flex; gap:var(--space-2); flex-wrap:wrap;">
+          <input type="text" inputmode="decimal" class="input input-number-comma" id="logQuarantineQty" placeholder="Qty" style="flex:1; min-width:100px;">
+          <input type="date" class="input" id="logQuarantineDate" style="flex:1; min-width:140px;">
+        </div>
+        <select class="input" id="logQuarantineStatus" style="margin-top:var(--space-2);">
+          <option value="in_storage">Still in Storage (segregated, still kena storage cost)</option>
+          <option value="taken_out">Taken Out (e.g. seized by customs/karantina — gone, no storage cost)</option>
+        </select>
+        <input type="text" class="input input-uppercase" id="logQuarantineNotes" placeholder="Notes (optional)" style="margin-top:var(--space-2);">
+        <div style="display:flex; gap:var(--space-2); margin-top:var(--space-2);">
+          <button type="button" class="btn btn-primary" id="btnLogQuarantineSave" style="flex:1;">Add Quarantine</button>
+          <button type="button" class="btn btn-secondary" id="btnLogQuarantineCancelEdit" style="display:none;">Cancel</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" id="btnLogQuarantineClose">Close</button>
+    </div>
+  </div>
+</div>
+
 <!-- Remaining Primary Qty (normal stock) ledger: opened by clicking the
      "Remaining Primary Qty" row. Running-balance view — initial stock,
      then (for every normal return) how much was still out right before
@@ -1640,6 +1685,10 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
         el = ledgerLine('Taken (outstanding, before the return below)', 'badge-warning', null, qtyText, whenText);
       } else if (s.type === 'return') {
         el = ledgerLine(s.customer_name || 'Unknown customer', 'badge-success', 'RETURN \u00b7 NORMAL', qtyText, whenText);
+      } else if (s.type === 'quarantine') {
+        var qzBadgeLabel = s.status === 'taken_out' ? 'QUARANTINE \u00b7 TAKEN OUT' : 'QUARANTINE \u00b7 IN STORAGE';
+        var qzBadgeClass = s.status === 'taken_out' ? 'badge-danger' : 'badge-warning';
+        el = ledgerLine(s.notes || 'Quarantine', qzBadgeClass, qzBadgeLabel, qtyText, whenText);
       } else { // 'final'
         el = ledgerLine('Current Stock', null, null, qtyText, whenText);
         el.style.borderBottom = 'none';
@@ -1654,6 +1703,216 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
   btnLogNormalLedgerClose.addEventListener('click', function () { hide(logNormalLedgerOverlay); });
   logNormalLedgerOverlay.addEventListener('click', function (e) {
     if (e.target === logNormalLedgerOverlay) hide(logNormalLedgerOverlay);
+  });
+
+  // ---------- Quarantine Stock fly window (list + inline Add/Edit/Delete) ----------
+  // Added 22 Des 2026 — see PROJECT_NOTES.md "Quarantine Stock". Qty taken
+  // here comes straight out of Remaining Primary Qty (manage_quarantine.php
+  // does the subtraction server-side, in the same transaction as the row
+  // write) — this window is just the list + the form that talks to it.
+  var logQuarantineOverlay       = document.getElementById('logQuarantineOverlay');
+  var logQuarantineTotalQty      = document.getElementById('logQuarantineTotalQty');
+  var logQuarantineList          = document.getElementById('logQuarantineList');
+  var logQuarantineError         = document.getElementById('logQuarantineError');
+  var logQuarantineSuccess       = document.getElementById('logQuarantineSuccess');
+  var logQuarantineQty           = document.getElementById('logQuarantineQty');
+  var logQuarantineDate          = document.getElementById('logQuarantineDate');
+  var logQuarantineStatus        = document.getElementById('logQuarantineStatus');
+  var logQuarantineNotes         = document.getElementById('logQuarantineNotes');
+  var logQuarantineFormTitle     = document.getElementById('logQuarantineFormTitle');
+  var btnLogQuarantineSave       = document.getElementById('btnLogQuarantineSave');
+  var btnLogQuarantineCancelEdit = document.getElementById('btnLogQuarantineCancelEdit');
+  var btnLogQuarantineClose      = document.getElementById('btnLogQuarantineClose');
+  var quarantineCurrent    = null; // { logistic_id, unit_label, incoming_date } of the open product
+  var quarantineEditingId  = null; // entry id while the form is in "Edit" mode, else null (= "Add" mode)
+
+  function qzShowError(msg) {
+    logQuarantineSuccess.style.display = 'none';
+    logQuarantineError.textContent = msg;
+    logQuarantineError.style.display = 'block';
+  }
+  function qzHideMessages() {
+    logQuarantineError.style.display = 'none';
+    logQuarantineSuccess.style.display = 'none';
+  }
+
+  // Resets the Add/Edit form back to "Add" mode, prefilled with the
+  // product's incoming_date (user request: default = incoming_date, but
+  // stays a plain editable field).
+  function qzResetForm() {
+    quarantineEditingId = null;
+    logQuarantineQty.value = '';
+    logQuarantineDate.value = (quarantineCurrent && quarantineCurrent.incoming_date) ? quarantineCurrent.incoming_date : '';
+    logQuarantineStatus.value = 'in_storage';
+    logQuarantineNotes.value = '';
+    logQuarantineFormTitle.textContent = 'Add Quarantine';
+    btnLogQuarantineSave.textContent = 'Add Quarantine';
+    btnLogQuarantineSave.disabled = false;
+    btnLogQuarantineCancelEdit.style.display = 'none';
+  }
+
+  // One entry row: date (+ notes, if any) on the left, qty + Edit/Delete on
+  // the right — same visual language as defective-history-line, just with
+  // action buttons instead of a static qty-only right side.
+  function quarantineLine(entry, unit) {
+    var line = document.createElement('div');
+    line.className = 'defective-history-line ledger-line';
+
+    var left = document.createElement('span');
+    left.className = 'defective-history-who';
+    var dateEl = document.createElement('div');
+    dateEl.textContent = entry.quarantine_date || '-';
+    left.appendChild(dateEl);
+    if (entry.status === 'taken_out') {
+      var statusEl = document.createElement('div');
+      statusEl.className = 'badge badge-danger';
+      statusEl.style.cssText = 'display:inline-block; margin-top:2px; font-size:var(--text-xs);';
+      statusEl.textContent = 'TAKEN OUT';
+      left.appendChild(statusEl);
+    }
+    if (entry.notes) {
+      var notesEl = document.createElement('div');
+      notesEl.style.cssText = 'font-size:var(--text-xs); color:var(--text-muted); margin-top:2px;';
+      notesEl.textContent = entry.notes;
+      left.appendChild(notesEl);
+    }
+
+    var right = document.createElement('span');
+    right.className = 'defective-history-meta';
+    var qtyEl = document.createElement('div');
+    qtyEl.style.fontWeight = '600';
+    qtyEl.textContent = fmtNum(entry.qty_primary_package) + ' ' + unit;
+    right.appendChild(qtyEl);
+
+    var actions = document.createElement('div');
+    actions.style.cssText = 'display:flex; gap:var(--space-2); margin-top:4px; justify-content:flex-end;';
+    var editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'btn btn-secondary';
+    editBtn.style.cssText = 'padding:2px 10px; font-size:var(--text-xs);';
+    editBtn.textContent = 'Edit';
+    editBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      qzHideMessages();
+      quarantineEditingId = entry.id;
+      logQuarantineQty.value = entry.qty_primary_package;
+      logQuarantineDate.value = entry.quarantine_date;
+      logQuarantineStatus.value = entry.status || 'in_storage';
+      logQuarantineNotes.value = entry.notes || '';
+      logQuarantineFormTitle.textContent = 'Edit Quarantine Entry';
+      btnLogQuarantineSave.textContent = 'Save Changes';
+      btnLogQuarantineCancelEdit.style.display = '';
+    });
+    var delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-danger';
+    delBtn.style.cssText = 'padding:2px 10px; font-size:var(--text-xs);';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (!confirm('Delete this quarantine entry? The qty will be added back to Remaining Primary Qty.')) return;
+      openLogisticReverify('deleteQuarantine', { id: entry.id, logistic_id: quarantineCurrent.logistic_id });
+    });
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+    right.appendChild(actions);
+
+    line.appendChild(left);
+    line.appendChild(right);
+    return line;
+  }
+
+  function renderQuarantineList(data) {
+    logQuarantineList.innerHTML = '';
+    var entries = data.entries || [];
+    if (!entries.length) {
+      var empty = document.createElement('div');
+      empty.className = 'defective-history-empty';
+      empty.textContent = 'No quarantine entries yet.';
+      logQuarantineList.appendChild(empty);
+      return;
+    }
+    entries.forEach(function (entry) {
+      logQuarantineList.appendChild(quarantineLine(entry, data.unit_label || ''));
+    });
+  }
+
+  // Fetches fresh every time (same reasoning as loadDefectiveHistory above)
+  // rather than reusing whatever list_logistics.php sent for the row.
+  function loadQuarantine(logisticId) {
+    fetch('ajax/manage_quarantine.php?action=list&logistic_id=' + encodeURIComponent(logisticId), { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (!res.ok) { qzShowError(res.message || 'Could not load quarantine entries.'); return; }
+        var data = res.data;
+        logQuarantineTotalQty.textContent = fmtNum(data.total_qty) + ' ' + (data.unit_label || '');
+        renderQuarantineList(data);
+      })
+      .catch(function () { qzShowError('Connection error.'); });
+  }
+
+  function openQuarantine(l) {
+    qzHideMessages();
+    quarantineCurrent = { logistic_id: l.id, unit_label: l.primary_unit_label, incoming_date: l.incoming_date };
+    logQuarantineTotalQty.textContent = fmtNum(l.quarantine_qty) + ' ' + (l.primary_unit_label || '');
+    logQuarantineList.innerHTML = '';
+    qzResetForm();
+    show(logQuarantineOverlay);
+    loadQuarantine(l.id);
+  }
+
+  btnLogQuarantineCancelEdit.addEventListener('click', function () { qzHideMessages(); qzResetForm(); });
+
+  btnLogQuarantineSave.addEventListener('click', function () {
+    qzHideMessages();
+    if (!quarantineCurrent) return;
+    var n = parseNumberInput(logQuarantineQty.value);
+    if (isNaN(n) || n <= 0) { qzShowError('Enter a quantity above zero.'); return; }
+    if (!logQuarantineDate.value) { qzShowError('Date is required.'); return; }
+
+    var payload = {
+      id: quarantineEditingId || 0,
+      logistic_id: quarantineCurrent.logistic_id,
+      qty: n,
+      quarantine_date: logQuarantineDate.value,
+      status: logQuarantineStatus.value,
+      notes: logQuarantineNotes.value
+    };
+
+    if (quarantineEditingId) {
+      // Edit: reverify-gated, same pattern as Edit/Delete Logistic — the
+      // actual save happens in submitReverify()'s 'editQuarantine' branch
+      // once the password is confirmed.
+      openLogisticReverify('editQuarantine', payload);
+      return;
+    }
+
+    // Add: NOT gated, same spirit as recording a normal pickup.
+    btnLogQuarantineSave.disabled = true;
+    fetch('ajax/manage_quarantine.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(Object.assign({ action: 'add' }, payload)).toString()
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        btnLogQuarantineSave.disabled = false;
+        if (!res.ok) { qzShowError(res.message || 'Could not add quarantine entry.'); return; }
+        logQuarantineSuccess.textContent = 'Quarantine entry added.';
+        logQuarantineSuccess.style.display = 'block';
+        qzResetForm();
+        loadQuarantine(quarantineCurrent.logistic_id);
+        loadLogisticList(); // remaining_primary_qty / quarantine_qty changed — refresh the row underneath
+      })
+      .catch(function () {
+        btnLogQuarantineSave.disabled = false;
+        qzShowError('Connection error.');
+      });
+  });
+
+  btnLogQuarantineClose.addEventListener('click', function () { hide(logQuarantineOverlay); });
+  logQuarantineOverlay.addEventListener('click', function (e) {
+    if (e.target === logQuarantineOverlay) hide(logQuarantineOverlay);
   });
 
   // ---------- Tab 1: Logistic List ----------
@@ -1920,6 +2179,10 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     logDetailLogisticRows.appendChild(accordionRowClickable('Remaining Primary Qty', fmtNum(l.remaining_primary_qty) + ' / ' + fmtNum(l.primary_qty), function () { openNormalLedger(l); }));
     logDetailLogisticRows.appendChild(buildRemainingGauge(l.remaining_primary_qty, l.primary_qty));
     logDetailLogisticRows.appendChild(accordionRowClickable('Defective Stock', fmtNum(l.defective_qty), function () { openDefectiveHistory(l); }));
+    // Quarantine Stock (added 22 Des 2026): qty already subtracted out of
+    // Remaining Primary Qty above — this row is just the visible total +
+    // entry-point into the Add/Edit/Delete fly window (openQuarantine()).
+    logDetailLogisticRows.appendChild(accordionRowClickable('Quarantine Stock', fmtNum(l.quarantine_qty) + ' ' + (l.primary_unit_label || ''), function () { openQuarantine(l); }));
     // Only shown for a product that currently has at least one active
     // booking (l.booking is null otherwise — see list_logistics.php).
     if (l.booking) {
@@ -2275,8 +2538,24 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     fetch('ajax/list_logistics.php')
       .then(function (r) { return r.json(); })
       .then(function (res) {
-        if (res.ok) renderLogisticList(res.data);
-        else {
+        if (res.ok) {
+          renderLogisticList(res.data);
+          // Bug fix, 23 Des 2026: if the Detail fly window is open, it was
+          // rendered from a SNAPSHOT of the row (openLogisticDetail(l)
+          // copies nothing live, it just reads l.* once into plain text at
+          // render time) — renderLogisticList() above only refreshes the
+          // Logistic List table underneath, it never touches that snapshot.
+          // So after an action like adding/editing/deleting a Quarantine
+          // entry, "Remaining Primary Qty" / "Quarantine Stock" / Storage
+          // Cost kept showing stale numbers until the user closed and
+          // reopened the fly window (effectively what a page refresh also
+          // forces). Re-opening it here, in place, with the freshly-fetched
+          // row for the same id keeps it in sync immediately instead.
+          if (currentDetailRow && logDetailOverlay.style.display !== 'none') {
+            var freshRow = res.data.find(function (row) { return row.id === currentDetailRow.id; });
+            if (freshRow) openLogisticDetail(freshRow);
+          }
+        } else {
           console.warn(res.message);
           logPreviewList.innerHTML = '';
           logPreviewEmpty.textContent = res.message || 'Failed to load the logistic list.';
@@ -3488,6 +3767,15 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     pendingLogisticRow = row;
     logReverifyPassword.value = '';
     logReverifyError.style.display = 'none';
+    // Re-parent to the very end of <body> every time this opens (bug fix,
+    // 23 Des 2026): this overlay can now be triggered from on top of ANOTHER
+    // already-open overlay that sits LATER in the DOM (e.g. Quarantine
+    // Stock's fly window, added after this one in the HTML) — with equal
+    // CSS z-index, later-in-DOM paints on top, so without this the password
+    // prompt rendered visually BEHIND the overlay the user was already
+    // looking at. Moving it to be the last element in <body> guarantees it
+    // always paints on top, regardless of what else is open or added later.
+    document.body.appendChild(logReverifyOverlay);
     show(logReverifyOverlay);
     logReverifyPassword.focus();
   }
@@ -3556,6 +3844,40 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
             .then(function (res2) {
               if (!res2.ok) { alert(res2.message || 'Failed to reset storage cost.'); return; }
               if (currentDetailRow) loadStorageCost(currentDetailRow);
+            })
+            .catch(function () { alert('Connection error.'); });
+        } else if (pendingLogisticAction === 'editQuarantine') {
+          // pendingLogisticRow here is the { id, logistic_id, qty,
+          // quarantine_date, notes } payload built in btnLogQuarantineSave's
+          // click handler above, not a list_logistics.php row.
+          var qzEditPayload = pendingLogisticRow;
+          fetch('ajax/manage_quarantine.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams(Object.assign({ action: 'update' }, qzEditPayload)).toString()
+          })
+            .then(function (r) { return r.json(); })
+            .then(function (res2) {
+              if (!res2.ok) { alert(res2.message || 'Failed to update quarantine entry.'); return; }
+              qzResetForm();
+              loadQuarantine(qzEditPayload.logistic_id);
+              loadLogisticList();
+            })
+            .catch(function () { alert('Connection error.'); });
+        } else if (pendingLogisticAction === 'deleteQuarantine') {
+          // pendingLogisticRow here is { id, logistic_id } from the Delete
+          // button's click handler in quarantineLine() above.
+          var qzDeletePayload = pendingLogisticRow;
+          fetch('ajax/manage_quarantine.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ action: 'delete', id: qzDeletePayload.id, logistic_id: qzDeletePayload.logistic_id }).toString()
+          })
+            .then(function (r) { return r.json(); })
+            .then(function (res2) {
+              if (!res2.ok) { alert(res2.message || 'Failed to delete quarantine entry.'); return; }
+              loadQuarantine(qzDeletePayload.logistic_id);
+              loadLogisticList();
             })
             .catch(function () { alert('Connection error.'); });
         }

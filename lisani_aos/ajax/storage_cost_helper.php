@@ -13,6 +13,22 @@
 //     return is treated as a brand-new, separate batch -- NOT folded back
 //     into the initial batch's remaining qty -- but costed with the exact
 //     same rate/period rules.
+//   - ONE "quarantine" batch per logistic_quarantine_entries row whose
+//     status = 'in_storage' (added 22 Des 2026, see PROJECT_NOTES.md
+//     "Quarantine Stock"). A 'taken_out' entry (qty seized by customs/
+//     karantina, never actually sat in storage -- see
+//     migration_quarantine.sql) gets NO batch at all, same as if it
+//     didn't exist for Storage Cost purposes. Anchored at the entry's own
+//     quarantine_date, qty = its qty_primary_package. Lives in its OWN
+//     bucket ('quarantine', not 'normal') because it has NO consumption
+//     events of its own -- it isn't sold to customers via
+//     logistic_movements, so it never competes for FIFO draw-down against
+//     the initial batch's normal-bucket consumption. Per user decision, a
+//     quarantine batch is costed with the exact same rate/period rules as
+//     everything else -- it just never depletes until the entry itself is
+//     edited (e.g. switched to 'taken_out') or deleted (either one makes
+//     the batch vanish entirely, since batches are derived live, never
+//     stored -- see sc_load_batches below).
 // Everything is tracked internally in KG (qty_primary_package * primary_unit_weight_kg),
 // then converted to the configured rate_unit (kg/primary/secondary) only at
 // the final cost step.
@@ -109,10 +125,44 @@ function sc_load_batches(mysqli $conn, int $logisticId): ?array
         $st->close();
     }
 
+    // Quarantine batches: one per logistic_quarantine_entries row whose
+    // status = 'in_storage' -- a 'taken_out' entry never sat in storage at
+    // all (e.g. seized by customs/karantina), so it's excluded here
+    // entirely and gets no batch. No consumption events are added for the
+    // 'quarantine' bucket below (see header comment) -- the batch simply
+    // holds its full qty forever, for storage-cost purposes, until the
+    // entry is edited (status changed away from 'in_storage') or deleted.
+    if ($primaryWeightKg !== null) {
+        $st = $conn->prepare(
+            "SELECT id, quarantine_date, qty_primary_package
+             FROM logistic_quarantine_entries
+             WHERE logistic_id = ? AND status = 'in_storage'
+             ORDER BY quarantine_date ASC, created_at ASC, id ASC"
+        );
+        $st->bind_param('i', $logisticId);
+        $st->execute();
+        $res = $st->get_result();
+        while ($r = $res->fetch_assoc()) {
+            $batches[] = [
+                'batch_type'     => 'quarantine',
+                'batch_ref_id'   => (int) $r['id'],
+                'label'          => 'Quarantine — ' . $r['quarantine_date'],
+                'start_date'     => $r['quarantine_date'],
+                'initial_qty_kg' => sc_round3((float) $r['qty_primary_package'] * $primaryWeightKg),
+                'bucket'         => 'quarantine',
+            ];
+        }
+        $st->close();
+    }
+
     // ---- Build the consumption event timeline per bucket ----
     // 'normal' bucket consumption = net (out - in) of stock_source='normal'
     // movements. 'defective' bucket consumption = net (out - in) of
     // stock_source='defective' movements PLUS repaired_to_normal events.
+    // 'quarantine' has no event list of its own (see header comment) --
+    // sc_remaining_at() falls back to an empty array for any bucket not
+    // present here, but it's listed explicitly so the bucket names in use
+    // are easy to find in one place.
     $events = ['normal' => [], 'defective' => []];
 
     $st = $conn->prepare(
