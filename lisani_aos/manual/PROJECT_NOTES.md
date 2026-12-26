@@ -795,6 +795,67 @@ tetap `fmtIDR`; CSV tetap angka mentah + kolom Type). Belum ada: edit kategori t
     atas tidak lagi menemukannya) → baris `storage_cost_period_overrides` utk batch itu (`batch_type=
     'quarantine' AND batch_ref_id=<entry id>`) ikut dihapus (di endpoint delete, dan di endpoint update kalau
     status baru = `taken_out`) karena batch-nya di-derive live, bukan disimpan.
+  - **2 bug ditemukan user saat test pertama (23 Des 2026), sudah difix:**
+    1. Modal password reverify (`logReverifyOverlay`) tampil DI BELAKANG fly window Quarantine (atau overlay lain
+       yang posisinya lebih belakang di HTML) — karena stacking order DOM (same z-index, later-in-DOM menang).
+       Fix: `openLogisticReverify()` sekarang `document.body.appendChild(logReverifyOverlay)` setiap dibuka,
+       jadi SELALU jadi elemen terakhir di `<body>` → selalu paling atas, apa pun overlay lain yang sedang
+       terbuka. Fix ini general (bukan cuma utk quarantine), jadi otomatis juga membenahi kasus serupa di
+       overlay lain kalau pernah ada.
+    2. Setelah Add Quarantine, baris "Remaining Primary Qty"/"Quarantine Stock" di Detail fly window (yang
+       sedang terbuka di belakang) tidak ikut update — harus tutup+buka lagi (atau refresh page) baru kelihatan.
+       Sebab: `openLogisticDetail(l)` merender teks dari snapshot `l` sekali saat dibuka, TIDAK reaktif;
+       `loadLogisticList()` cuma refresh tabel Logistic List, tidak pernah menyentuh fly window Detail yang
+       sedang terbuka. Fix: `loadLogisticList()` sekarang, kalau fly window Detail sedang terbuka, cari row
+       yang sama (by `id`) di data baru dan panggil ulang `openLogisticDetail(freshRow)` — otomatis sekalian
+       me-refresh Storage Cost card (karena `openLogisticDetail` juga manggil `loadStorageCost`), jadi batch
+       "Quarantine — <tanggal>" baru langsung kelihatan tanpa perlu aksi tambahan.
+  - **Tampilan diperjelas (23 Des 2026, user request, setelah test pertama):**
+    - "Remaining Primary Qty": dari `1,547 / 1,875` jadi `1,547 / 1,871 (+4 QS)` — penyebut sekarang
+      `primary_qty` dikurangi SEMUA qty quarantine (apa pun statusnya), dan selisihnya ditandai eksplisit
+      `(+N QS)` biar jelas kenapa penyebutnya berkurang (bukan stok hilang tak jelas sebabnya). Field baru dari
+      `list_logistics.php`: `primary_qty_excl_quarantine`. Gauge bar (`buildRemainingGauge`) ikut pakai
+      penyebut baru ini juga.
+    - Baris "Quarantine Stock": dari `4 MASTER CARTON` jadi `4 MASTER CARTON (STILL IN STORAGE)` /
+      `(TAKEN OUT)` / kalau campuran `(3 STILL IN STORAGE + 1 TAKEN OUT)` — fungsi
+      `quarantineStatusSuffix()` di `logistic_content.php`. Field baru dari `list_logistics.php`:
+      `quarantine_qty_in_storage` (taken_out dihitung di frontend = `quarantine_qty - quarantine_qty_in_storage`).
+    - Baris baru **"Remaining Secondary Packaging"** (setelah baris "Secondary Packaging" yang sudah ada),
+      format sama persis dengan Remaining Primary Qty (`X / Y (+N QS)`) — tapi dalam unit secondary. Secondary
+      TIDAK punya kolom stok sendiri (selalu derive dari primary via `secondary_ratio_per_primary`, sama
+      seperti `secondary_qty` yang sudah ada), jadi `remaining_secondary_qty` = `remaining_primary_qty *
+      secondary_ratio_per_primary`, dan penyebutnya `secondary_qty_excl_quarantine` = `primary_qty_excl_quarantine
+      * secondary_ratio_per_primary`. Qty quarantine dalam satuan secondary dihitung di frontend
+      (`secondary_qty - secondary_qty_excl_quarantine`), tidak perlu field baru lagi.
+    - "Actual Remaining Qty on Storage": kalau ada qty quarantine berstatus `in_storage` (>0), ditambah
+      anotasi — dari `1,757 MASTER CARTON` jadi `1,757 MASTER CARTON (4 IN QS)`. Pakai field yang sudah ada,
+      `quarantine_qty_in_storage` — murni kosmetik, angka `actual_remaining_qty_on_storage` itu sendiri sudah
+      benar dari sebelumnya (sudah menjumlahkan quarantine in_storage), ini cuma bikin komponennya kelihatan.
+  - **Bug ke-3 ditemukan user (23 Des 2026, lewat perbandingan manual angka Storage Cost), sudah difix:**
+    qty yang masuk quarantine TIDAK PERNAH dikeluarkan dari hitungan konsumsi batch "Initial Stock" —
+    karena Add Quarantine tidak pernah menulis baris ke `logistic_movements` (sumber satu-satunya yang dibaca
+    utk menghitung sisa batch normal dari waktu ke waktu), batch "Initial Stock" terus menganggap qty itu
+    masih miliknya selamanya. Dampaknya: status `in_storage` → qty itu kena tagih DUA KALI (di batch Initial
+    Stock + di batch Quarantine barunya); status `taken_out` → qty itu tetap kena tagih di batch Initial Stock
+    walau fisiknya sudah tidak ada (dan tidak dapat batch Quarantine pengganti). Fix (`storage_cost_helper.php`,
+    fungsi `sc_load_batches`): setiap entri quarantine — **apa pun statusnya** — sekarang menambah 1 event
+    "keluar" ke `$events['normal']` di tanggal `quarantine_date`-nya, PERSIS seperti movement customer
+    `movement_type='out'`. Jadi qty itu berhenti dihitung di batch Initial Stock sejak tanggal itu, lalu (kalau
+    `in_storage`) ditagih ulang lewat batch `quarantine`-nya sendiri — totalnya pas, tidak dobel dan tidak
+    hilang.
+  - **Perubahan aturan ke-4 (24 Des 2026, keputusan user, DIKOREKSI setelah test pertama):** barang yang baru
+    masuk ke storage dianggap sudah menempati storage PENUH untuk periode itu, walau di hari yang sama langsung
+    DIAMBIL CUSTOMER — baru periode BERIKUTNYA yang mengurangi qty. **TAPI** ini TIDAK berlaku untuk event
+    transfer internal (quarantine, repair defective→normal) — keduanya tetap mengurangi batch asalnya SEJAK
+    hari itu juga, karena batch tujuannya (batch Quarantine / balik ke bucket normal) JUGA mulai dihitung sejak
+    hari yang sama; kalau ditunda juga, akan dobel-tagih di periode pertama (percobaan pertama salah dengan
+    cara ini — hasilnya malah jadi 1,875 penuh, bukan 1,871, karena quarantine ikut tertunda juga).
+    `storage_cost_helper.php`: tiap event sekarang punya flag `same_day_counts` —
+    `false` (default, dipakai utk movement customer out/in biasa) = tertunda ke periode berikutnya;
+    `true` (dipakai khusus utk event quarantine withdrawal & defective repair) = tetap mengurangi batch
+    asalnya PERSIS di hari itu juga. `sc_remaining_at()`'s `$strictBefore` (period-start check) baca flag ini
+    per-event; `sc_find_depletion_date()` (`$strictBefore=false`) tidak terpengaruh flag ini sama sekali
+    (selalu `<=` apa pun flag-nya, karena fungsi itu punya kebutuhan beda — lihat komentar di kodenya).
   - Belum dites user. Perlu: jalankan `sql/migration_quarantine.sql`, copy `ajax/manage_quarantine.php` (baru),
     timpa `ajax/list_logistics.php`, `ajax/storage_cost_helper.php`, `ajax/update_storage_cost_period.php`,
     `logistic_content.php`, lalu test: (a) tambah entri quarantine status "Still in Storage" → cek Remaining

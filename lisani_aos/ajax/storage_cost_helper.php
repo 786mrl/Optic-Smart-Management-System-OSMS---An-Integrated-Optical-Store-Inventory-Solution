@@ -174,11 +174,59 @@ function sc_load_batches(mysqli $conn, int $logisticId): ?array
     $st->bind_param('i', $logisticId);
     $st->execute();
     $res = $st->get_result();
+    // 'same_day_counts' (added 24 Des 2026, user decision) controls whether
+    // sc_remaining_at()'s period-start check (see its own doc comment,
+    // $strictBefore=true) lets an event dated EXACTLY a period's start date
+    // reduce that same period, or defers it to the next one:
+    //   false (default, set below for customer movements) -- a genuine
+    //     pickup/return by a customer defers to the NEXT period: goods that
+    //     arrive and get picked up the very same day still bill as having
+    //     occupied storage for that whole first period.
+    //   true  -- an internal reclassification that itself starts billing
+    //     under a DIFFERENT batch from that exact same date (quarantine
+    //     withdrawal below, moving into its own 'quarantine' batch; repair
+    //     below, moving back into the normal bucket) must reduce THIS
+    //     batch immediately, same-day -- otherwise the two sides of the
+    //     transfer would double-bill (both batches billing the same qty
+    //     for that period) rather than handing off cleanly.
     while ($r = $res->fetch_assoc()) {
         $bucket = $r['stock_source'];
         $qtyKg  = (float) $r['qty_primary_package'] * $primaryWeightKg;
         $signed = $r['movement_type'] === 'out' ? $qtyKg : -$qtyKg; // out = +consumption, in (good return) = -consumption
-        $events[$bucket][] = ['date' => $r['movement_date'], 'delta_kg' => $signed];
+        $events[$bucket][] = ['date' => $r['movement_date'], 'delta_kg' => $signed, 'same_day_counts' => false];
+    }
+    $st->close();
+
+    // Quarantine withdrawal (added 23 Des 2026, BUG FIX): every quarantine
+    // entry -- regardless of status -- pulls its qty OUT of the 'normal'
+    // bucket's own ongoing count from quarantine_date onward, exactly like
+    // a customer 'out' movement would. Without this, the Initial Stock
+    // batch kept being billed for that qty forever (it only ever reads
+    // logistic_movements, which an Add Quarantine never writes to):
+    //   - status='in_storage' -> billed TWICE (once here under Initial
+    //     Stock, once more under its own 'quarantine' batch above).
+    //   - status='taken_out'  -> billed under Initial Stock even though
+    //     that qty is physically gone and gets no batch of its own at all.
+    // Pulling it out here (always) and re-adding it as its own batch (only
+    // for 'in_storage', see the batch loop above) makes the two numbers
+    // add up to exactly what they should: billed once while in_storage,
+    // billed zero times once taken_out -- same qty, same accounting either
+    // way, it just moves from one line to the other. 'same_day_counts' =>
+    // true (24 Des 2026) because the 'quarantine' batch itself also starts
+    // billing from this SAME date -- this must reduce Initial Stock right
+    // away, not deferred, or that first period would double-bill the qty.
+    $st = $conn->prepare(
+        'SELECT quarantine_date, qty_primary_package FROM logistic_quarantine_entries WHERE logistic_id = ?'
+    );
+    $st->bind_param('i', $logisticId);
+    $st->execute();
+    $res = $st->get_result();
+    while ($r = $res->fetch_assoc()) {
+        $events['normal'][] = [
+            'date'            => $r['quarantine_date'],
+            'delta_kg'        => (float) $r['qty_primary_package'] * $primaryWeightKg,
+            'same_day_counts' => true,
+        ];
     }
     $st->close();
 
@@ -191,7 +239,11 @@ function sc_load_batches(mysqli $conn, int $logisticId): ?array
     $st->execute();
     $res = $st->get_result();
     while ($r = $res->fetch_assoc()) {
-        $events['defective'][] = ['date' => $r['ev_date'], 'delta_kg' => (float) $r['qty'] * $primaryWeightKg];
+        // 'same_day_counts' => true, same reasoning as quarantine above --
+        // a repair moves qty OUT of the defective bucket and back into the
+        // normal bucket from this exact date, so it must reduce the
+        // defective batch right away rather than deferred.
+        $events['defective'][] = ['date' => $r['ev_date'], 'delta_kg' => (float) $r['qty'] * $primaryWeightKg, 'same_day_counts' => true];
     }
     $st->close();
 
@@ -208,17 +260,44 @@ function sc_load_batches(mysqli $conn, int $logisticId): ?array
 // $allBatches must be pre-sorted by start_date ASC (sc_load_batches already
 // returns them in that order: initial first since incoming_date predates
 // any return, then defective batches by movement_date).
-function sc_remaining_at(array $allBatches, array $events, string $bucket, int $targetBatchIndex, string $date): float
+// $strictBefore (added 24 Des 2026, user decision) controls whether an
+// event dated EXACTLY $date counts yet, UNLESS that event's own
+// 'same_day_counts' flag (see sc_load_batches above) overrides it:
+//   $strictBefore=true (default) -- used when $date is a PERIOD'S OWN START
+//         DATE (the only way sc_build_periods/sc_build_fixed_recurring
+//         _periods below call this).
+//       - an event with same_day_counts=false (customer pickups/returns,
+//         the default) is deferred: dated the same day a period starts, it
+//         does NOT reduce that period yet -- goods that arrive and get
+//         picked up the very same day still bill as having occupied
+//         storage for that whole first period. Only reduces from the NEXT
+//         period onward.
+//       - an event with same_day_counts=true (quarantine withdrawal,
+//         defective repair -- internal reclassifications that themselves
+//         start billing a DIFFERENT batch from this same date) reduces
+//         THIS batch immediately, same-day, so the handoff is clean
+//         instead of double- or zero-billing that first period.
+//   $strictBefore=false -- used by sc_find_depletion_date() below, which
+//         needs every event (regardless of same_day_counts) to already
+//         count ON $date, or a batch that empties out on, say, its own
+//         last withdrawal date would never be detected as depleted as of
+//         that date (its one-time Fixed cost would then look "ongoing"
+//         forever instead of settling on the date it actually ran out).
+function sc_remaining_at(array $allBatches, array $events, string $bucket, int $targetBatchIndex, string $date, bool $strictBefore = true): float
 {
     $bucketBatchIdx = [];
     foreach ($allBatches as $i => $b) {
         if ($b['bucket'] === $bucket) $bucketBatchIdx[] = $i;
     }
 
-    // Total consumption in this bucket up to and including $date.
     $totalConsumed = 0.0;
     foreach (($events[$bucket] ?? []) as $ev) {
-        if ($ev['date'] <= $date) $totalConsumed += $ev['delta_kg'];
+        if ($strictBefore && empty($ev['same_day_counts'])) {
+            $counts = $ev['date'] < $date;
+        } else {
+            $counts = $ev['date'] <= $date;
+        }
+        if ($counts) $totalConsumed += $ev['delta_kg'];
     }
     if ($totalConsumed < 0) $totalConsumed = 0.0; // net restock shouldn't "add" beyond 0 consumed
 
@@ -414,7 +493,11 @@ function sc_find_depletion_date(array $allBatches, array $events, string $bucket
     }
     sort($candidateDates);
     foreach ($candidateDates as $d) {
-        if (sc_remaining_at($allBatches, $events, $bucket, $batchIndex, $d) <= 0.0001) {
+        // $strictBefore: false -- see sc_remaining_at()'s own doc comment.
+        // This needs an event dated $d to already count ON $d, otherwise a
+        // batch whose very last withdrawal empties it on date $d would
+        // never register as depleted as of $d.
+        if (sc_remaining_at($allBatches, $events, $bucket, $batchIndex, $d, false) <= 0.0001) {
             return $d;
         }
     }

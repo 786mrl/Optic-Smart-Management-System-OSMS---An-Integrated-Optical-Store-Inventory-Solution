@@ -2004,6 +2004,32 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     });
   });
 
+  // Builds the "X / Y (+N QS)" label shared by Remaining Primary Qty and
+  // Remaining Secondary Packaging (added 23 Des 2026, user request). Y is
+  // the usual denominator (primary_qty / secondary_qty) with every
+  // quarantine entry already excluded (any status — list_logistics.php's
+  // *_excl_quarantine fields), and "(+N QS)" makes explicit that the gap
+  // between X and the ORIGINAL total (X + N) is the quarantined qty, not
+  // stock that vanished unexplained. Omitted entirely when there's no
+  // quarantine at all for this product (quarantineQty <= 0).
+  function remainingWithQuarantineLabel(remaining, denominatorExclQuarantine, quarantineQty) {
+    var label = fmtNum(remaining) + ' / ' + fmtNum(denominatorExclQuarantine);
+    if (quarantineQty > 0) label += ' (+' + fmtNum(quarantineQty) + ' QS)';
+    return label;
+  }
+
+  // "4 MASTER CARTON (STILL IN STORAGE)" / "... (TAKEN OUT)" / a mixed
+  // breakdown when a product has entries of both statuses — added 23 Des
+  // 2026, user request, so the Quarantine Stock row's total is never
+  // ambiguous about whether it still counts toward physical warehouse stock.
+  function quarantineStatusSuffix(inStorageQty, totalQty) {
+    if (!(totalQty > 0)) return '';
+    var takenOutQty = totalQty - inStorageQty;
+    if (takenOutQty <= 0.0001) return ' (STILL IN STORAGE)';
+    if (inStorageQty <= 0.0001) return ' (TAKEN OUT)';
+    return ' (' + fmtNum(inStorageQty) + ' STILL IN STORAGE + ' + fmtNum(takenOutQty) + ' TAKEN OUT)';
+  }
+
   // Animated fill gauge for Remaining Primary Qty — ratio = remaining /
   // primary_qty. Width is set via requestAnimationFrame (after the element
   // is in the DOM) so the CSS transition actually animates in rather than
@@ -2176,13 +2202,22 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
 
     logDetailLogisticRows.innerHTML = '';
     logDetailLogisticRows.appendChild(accordionRow('Primary Packaging', fmtNum(l.primary_qty) + ' ' + (l.primary_unit_label || '') + '  (' + fmtNum(l.primary_total_weight_kg) + ' KG)'));
-    logDetailLogisticRows.appendChild(accordionRowClickable('Remaining Primary Qty', fmtNum(l.remaining_primary_qty) + ' / ' + fmtNum(l.primary_qty), function () { openNormalLedger(l); }));
-    logDetailLogisticRows.appendChild(buildRemainingGauge(l.remaining_primary_qty, l.primary_qty));
+    // Denominator excludes quarantine (any status) — see
+    // remainingWithQuarantineLabel() above. Falls back to l.primary_qty
+    // itself if the backend ever omits primary_qty_excl_quarantine (older
+    // cached response, DB not migrated yet, etc.) so the row never breaks.
+    var primaryDenom = (l.primary_qty_excl_quarantine !== null && l.primary_qty_excl_quarantine !== undefined) ? l.primary_qty_excl_quarantine : l.primary_qty;
+    logDetailLogisticRows.appendChild(accordionRowClickable('Remaining Primary Qty', remainingWithQuarantineLabel(l.remaining_primary_qty, primaryDenom, l.quarantine_qty || 0), function () { openNormalLedger(l); }));
+    logDetailLogisticRows.appendChild(buildRemainingGauge(l.remaining_primary_qty, primaryDenom));
     logDetailLogisticRows.appendChild(accordionRowClickable('Defective Stock', fmtNum(l.defective_qty), function () { openDefectiveHistory(l); }));
     // Quarantine Stock (added 22 Des 2026): qty already subtracted out of
     // Remaining Primary Qty above — this row is just the visible total +
     // entry-point into the Add/Edit/Delete fly window (openQuarantine()).
-    logDetailLogisticRows.appendChild(accordionRowClickable('Quarantine Stock', fmtNum(l.quarantine_qty) + ' ' + (l.primary_unit_label || ''), function () { openQuarantine(l); }));
+    // Status breakdown suffix added 23 Des 2026 (user request) so it's
+    // never ambiguous whether this qty still counts as physical warehouse
+    // stock (see quarantineStatusSuffix() above).
+    var qzSuffix = quarantineStatusSuffix(l.quarantine_qty_in_storage || 0, l.quarantine_qty || 0);
+    logDetailLogisticRows.appendChild(accordionRowClickable('Quarantine Stock', fmtNum(l.quarantine_qty) + ' ' + (l.primary_unit_label || '') + qzSuffix, function () { openQuarantine(l); }));
     // Only shown for a product that currently has at least one active
     // booking (l.booking is null otherwise — see list_logistics.php).
     if (l.booking) {
@@ -2191,6 +2226,15 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
         + ' \u00b7 Remaining ' + fmtNum(l.booking.remaining) + ' ' + (l.primary_unit_label || '')));
     }
     logDetailLogisticRows.appendChild(accordionRow('Secondary Packaging', fmtNum(l.secondary_qty) + ' ' + (l.secondary_unit_label || '') + '  (' + fmtNum(l.secondary_total_weight_kg) + ' KG)'));
+    // "Remaining Secondary Packaging" (added 23 Des 2026, user request) —
+    // same "X / Y (+N QS)" treatment as Remaining Primary Qty above, just
+    // in secondary units (derived via secondary_ratio_per_primary, never
+    // its own tracked column — see list_logistics.php). Quarantine's own
+    // secondary-unit equivalent is secondary_qty - secondary_qty_excl_quarantine
+    // (both already provided), so no extra field is needed just for that note.
+    var secondaryDenom = (l.secondary_qty_excl_quarantine !== null && l.secondary_qty_excl_quarantine !== undefined) ? l.secondary_qty_excl_quarantine : l.secondary_qty;
+    var secondaryQuarantineQty = (l.secondary_qty != null && secondaryDenom != null) ? (l.secondary_qty - secondaryDenom) : 0;
+    logDetailLogisticRows.appendChild(accordionRow('Remaining Secondary Packaging', remainingWithQuarantineLabel(l.remaining_secondary_qty, secondaryDenom, secondaryQuarantineQty)));
 
     // "Actual Remaining Qty on Storage" = physically still in the
     // warehouse right now: free stock (RPQ + defective) PLUS whatever is
@@ -2205,7 +2249,17 @@ $LOG_SUPPORTED_DEPARTMENT = 'dates';
     hLabel.textContent = 'Actual Remaining Qty on Storage';
     var hValue = document.createElement('span');
     hValue.className = 'log-detail-highlight-value';
-    hValue.textContent = fmtNum(l.actual_remaining_qty_on_storage) + ' ' + (l.primary_unit_label || '');
+    // "(N IN QS)" suffix added 23 Des 2026 (user request): N = the portion
+    // of this total that is quarantine stock still physically in storage
+    // (status='in_storage' — list_logistics.php already folds it into
+    // actual_remaining_qty_on_storage itself, this just makes that
+    // component visible instead of silently hidden inside the headline
+    // number). Omitted entirely when there's no in-storage quarantine qty.
+    var hValueText = fmtNum(l.actual_remaining_qty_on_storage) + ' ' + (l.primary_unit_label || '');
+    if ((l.quarantine_qty_in_storage || 0) > 0) {
+      hValueText += ' (' + fmtNum(l.quarantine_qty_in_storage) + ' IN QS)';
+    }
+    hValue.textContent = hValueText;
     highlight.appendChild(hLabel);
     highlight.appendChild(hValue);
     logDetailLogisticRows.appendChild(highlight);

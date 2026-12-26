@@ -359,6 +359,19 @@ while ($r = $result->fetch_assoc()) {
     $quarantineInStorage   = $quarantineInStorageTotalByLogistic[(int) $r['id']] ?? 0.0;
     $totalAllStock    = $remainingQty !== null ? $remainingQty + $defectiveQty + $quarantineInStorage : null;
 
+    // "Remaining Secondary Packaging" (added 23 Des 2026, user request) —
+    // same treatment as "Remaining Primary Qty" just converted through
+    // secondary_ratio_per_primary: remaining_secondary_qty is
+    // remaining_primary_qty's own secondary-unit equivalent (NOT a
+    // separately tracked column — secondary packaging is always derived
+    // from the primary figures, same as $secondaryQty above), and the
+    // denominator below (primary_qty MINUS every quarantine entry,
+    // regardless of status — the frontend shows that subtraction as a
+    // "(+N QS)" note) is likewise converted to secondary units.
+    $remainingSecondaryQty = ($remainingQty !== null && $secondaryRatio !== null) ? $remainingQty * $secondaryRatio : null;
+    $primaryQtyExclQuarantine   = $primaryQty !== null ? $primaryQty - $quarantineQty : null;
+    $secondaryQtyExclQuarantine = ($primaryQtyExclQuarantine !== null && $secondaryRatio !== null) ? $primaryQtyExclQuarantine * $secondaryRatio : null;
+
     // Actual Remaining Qty on Storage: physically still in the warehouse
     // right now, in EITHER bucket, PLUS whatever is still reserved by an
     // active booking but not yet released (that stock has not left the
@@ -474,11 +487,21 @@ while ($r = $result->fetch_assoc()) {
         'department'                 => $deptLabelByKey[$deptKey] ?? ($deptKey ?? '-'),
         'incoming_date'              => $r['incoming_date'],
         'primary_qty'                => $r['primary_qty'],
+        // Denominator for the "X / Y (+N QS)" display (added 23 Des 2026) —
+        // primary_qty with every quarantine entry (any status) subtracted
+        // out, since quarantine is no longer part of what CAN ever become
+        // available for sale again as a normal unit. Y above; N = quarantine_qty.
+        'primary_qty_excl_quarantine' => $primaryQtyExclQuarantine !== null ? round($primaryQtyExclQuarantine, 2) : null,
         'primary_unit_label'         => $r['primary_unit_label'],
         'primary_unit_weight_kg'     => $primaryUnitKg,
         'primary_total_weight_kg'    => $primaryTotalWeightKg,
         'remaining_primary_qty'      => $r['remaining_primary_qty'],
         'quarantine_qty'             => round($quarantineQty, 2),
+        // Split by status (added 23 Des 2026) so the frontend can show
+        // "X STILL IN STORAGE + Y TAKEN OUT" next to the Quarantine Stock
+        // total — quarantine_qty_taken_out isn't sent separately, the
+        // frontend derives it as quarantine_qty - quarantine_qty_in_storage.
+        'quarantine_qty_in_storage'  => round($quarantineInStorage, 2),
         'normal_stock_ledger'        => $normalLedger,
         'defective_qty'              => $defectiveQtyRaw,
         'total_all_stock'            => $totalAllStock,
@@ -489,6 +512,12 @@ while ($r = $result->fetch_assoc()) {
         // whether to show the Booking row at all.
         'booking'                    => $bookingByLogistic[(int) $r['id']] ?? null,
         'secondary_qty'              => $secondaryQty,
+        // Added 23 Des 2026 for the new "Remaining Secondary Packaging" row
+        // — same shape as remaining_primary_qty / primary_qty_excl_quarantine
+        // above, just in secondary units. Null whenever secondary_ratio isn't
+        // set (same condition $secondaryQty itself already depends on).
+        'remaining_secondary_qty'          => $remainingSecondaryQty !== null ? round($remainingSecondaryQty, 2) : null,
+        'secondary_qty_excl_quarantine'    => $secondaryQtyExclQuarantine !== null ? round($secondaryQtyExclQuarantine, 2) : null,
         'secondary_unit_label'       => $r['secondary_unit_label'],
         'secondary_unit_weight_kg'   => $secondaryKg,
         'secondary_ratio_per_primary' => $secondaryRatio,
